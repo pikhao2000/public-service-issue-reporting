@@ -1,0 +1,113 @@
+
+/* === GENERAL RESET & BODY STYLE === */
+body {
+  margin: 0;
+  padding: 0;
+  background-color: #1f2937; /* dark background for contrast */
+  font-family: Arial, sans-serif;
+}
+
+nav {
+  background-color: #3B82F6;
+  padding: 10px 20px;
+  position: sticky;
+  top:0;
+  left:0;
+  right:0;
+}
+
+/* Align navbar items to the right */
+.navbar ul {
+  list-style: none;
+  display: flex;
+  justify-content: flex-end; /* ⬅ Moves content to the right */
+  margin: 0;
+  padding: 0;
+}
+
+.navbar-container {
+  margin: 0 auto;
+  display: flex;
+  justify-content: flex-end;
+}
+
+
+.navbar li {
+  margin: 0 15px;
+}
+
+.navbar a {
+  color: white;
+  text-decoration: none;
+  font-weight: bold;
+}
+
+.navbar a:hover {
+  text-decoration: underline;
+}
+
+/* === PAGE CONTENT AREA (centers only the form) === */
+.page-content {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: calc(100vh - 50px); /* adjust height to exclude navbar */
+  padding-top: 30px;
+}
+
+/* === FORM CONTAINER BOX === */
+fieldset{
+  border-radius: 8px;
+}
+.form-box {
+  background-color: #ffffff;
+  padding: 30px 40px;
+  border-radius: 10px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.2);
+  width: 350px;
+}
+
+/* === FORM ELEMENTS === */
+.form-box h2 {
+  margin-bottom: 20px;
+  color: #111827;
+}
+
+.form-box label {
+  display: block;
+  margin-bottom: 6px;
+  font-weight: bold;
+  color: #374151;
+}
+
+
+
+/* === BUTTON STYLE === */
+.form-box button {
+  width: 100%;
+  padding: 10px;
+  background-color: #facc15;
+  border: none;
+  border-radius: 5px;
+  font-weight: bold;
+  cursor: pointer;
+  transition: background-color 0.2s;
+  margin-bottom: 1.5pt;
+}
+
+.form-box button:hover {
+  background-color: #eab308;
+}
+.form-box button:active {
+  background-color: #d5a000;
+}
+.form-box input {
+  width: 250px; /* Set fixed width */
+  padding: 10px;
+  border: 1px solid #d1d5db;
+  border-radius: 5px;
+  font-size: 14px;
+}
+input[type="text"],input[type="email"],input[type="password"]{
+width:93%;
+}
