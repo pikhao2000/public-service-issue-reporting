@@ -1,4 +1,7 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
+import 'dart:math';
+import '../services/firebase_backend.dart';
 
 import '../models/issue.dart';
 import 'issue_details_page.dart';
@@ -6,7 +9,10 @@ import 'my_issues_page.dart';
 import 'report_issue_page.dart';
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, this.onSignOut, this.backend});
+  final FirebaseBackend? backend;
+
+  final Future<void> Function()? onSignOut;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -48,13 +54,40 @@ class _HomePageState extends State<HomePage> {
   final _upvoted = <Issue>{};
   bool _searching = false;
   String _query = '';
+  String? _categoryFilter;
+  String? _areaFilter;
+  late final _feed = widget.backend?.citizenIssues(mine: false);
 
   Future<void> _reportIssue() async {
+    final backend = widget.backend;
+    final random = Random.secure();
+    final requestId = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replaceAllMapped(
+      RegExp('[xy]'),
+      (m) => (m[0] == 'x' ? random.nextInt(16) : random.nextInt(4) + 8)
+          .toRadixString(16),
+    );
     final issue = await Navigator.of(context).push<Issue>(
-      MaterialPageRoute(builder: (context) => const ReportIssuePage()),
+      MaterialPageRoute(
+        builder: (context) => ReportIssuePage(
+          loadOptions: backend == null
+              ? null
+              : () => Future.wait([
+                  backend.activeOptions('categories', 'categoryName'),
+                  backend.activeOptions('publicAuthorities', 'authorityName'),
+                ]),
+          checkDuplicates: backend?.potentialDuplicates,
+          onSubmit: backend == null
+              ? null
+              : (issue) => backend.submitReport(requestId, issue),
+        ),
+      ),
     );
     if (!mounted || issue == null) return;
 
+    if (backend != null) {
+      await _openMyIssues();
+      return;
+    }
     setState(() => _submittedIssues.add(issue));
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -70,7 +103,21 @@ class _HomePageState extends State<HomePage> {
   Future<void> _openMyIssues() async {
     final startReport = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (context) => MyIssuesPage(issues: _submittedIssues),
+        builder: (context) => widget.backend == null
+            ? MyIssuesPage(issues: _submittedIssues)
+            : StreamBuilder<List<Issue>>(
+                stream: widget.backend!.citizenIssues(mine: true),
+                builder: (context, snapshot) => snapshot.hasData
+                    ? MyIssuesPage(issues: snapshot.data!)
+                    : Scaffold(
+                        appBar: AppBar(title: const Text('My Issues')),
+                        body: Center(
+                          child: snapshot.hasError
+                              ? const Text('Could not load your reports.')
+                              : const CircularProgressIndicator(),
+                        ),
+                      ),
+              ),
       ),
     );
     if (!mounted || startReport != true) return;
@@ -95,11 +142,37 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    if (_feed == null) {
+      return _buildHome(context, [..._issues, ..._submittedIssues]);
+    }
+    return StreamBuilder<List<Issue>>(
+      stream: _feed,
+      builder: (context, snapshot) => _buildHome(
+        context,
+        snapshot.data ?? [],
+        message: snapshot.hasError
+            ? 'Could not load the community feed (${snapshot.error is FirebaseException ? (snapshot.error as FirebaseException).code : 'invalid report data'}).'
+            : !snapshot.hasData
+            ? 'Loading reports…'
+            : snapshot.data!.isEmpty
+            ? 'No public reports yet.'
+            : null,
+      ),
+    );
+  }
+
+  Widget _buildHome(
+    BuildContext context,
+    List<Issue> reports, {
+    String? message,
+  }) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final issues = [..._issues, ..._submittedIssues].where((issue) {
+    final issues = reports.where((issue) {
       final keywords = '${issue.title} ${issue.area} ${issue.category}';
-      return keywords.toLowerCase().contains(_query);
+      return keywords.toLowerCase().contains(_query) &&
+          (_categoryFilter == null || issue.category == _categoryFilter) &&
+          (_areaFilter == null || issue.area == _areaFilter);
     }).toList()..sort((a, b) => b.votes.compareTo(a.votes));
 
     return Scaffold(
@@ -124,6 +197,36 @@ class _HomePageState extends State<HomePage> {
               )
             : const Text('Home'),
         actions: [
+          PopupMenuButton<String>(
+            tooltip: 'Filter reports',
+            icon: const Icon(Icons.filter_list),
+            onSelected: (value) => setState(() {
+              if (value == 'clear') {
+                _categoryFilter = null;
+                _areaFilter = null;
+              } else if (value.startsWith('category/')) {
+                _categoryFilter = value.substring(9);
+              } else {
+                _areaFilter = value.substring(5);
+              }
+            }),
+            itemBuilder: (_) => [
+              const PopupMenuItem(value: 'clear', child: Text('Clear filters')),
+              for (final category
+                  in reports.map((issue) => issue.category).toSet())
+                CheckedPopupMenuItem(
+                  value: 'category/$category',
+                  checked: category == _categoryFilter,
+                  child: Text('Category · $category'),
+                ),
+              for (final area in reports.map((issue) => issue.area).toSet())
+                CheckedPopupMenuItem(
+                  value: 'area/$area',
+                  checked: area == _areaFilter,
+                  child: Text('Location · $area'),
+                ),
+            ],
+          ),
           IconButton(
             tooltip: _searching ? 'Close search' : 'Search issues',
             icon: Icon(_searching ? Icons.close : Icons.search),
@@ -153,7 +256,8 @@ class _HomePageState extends State<HomePage> {
                 ],
               ),
               const SizedBox(height: 10),
-              if (issues.isEmpty) const Text('No issues match your search.'),
+              if (issues.isEmpty)
+                Text(message ?? 'No issues match your search.'),
               for (final issue in issues)
                 Card(
                   margin: const EdgeInsets.only(bottom: 12),
@@ -227,25 +331,60 @@ class _HomePageState extends State<HomePage> {
                           spacing: 8,
                           crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            TextButton.icon(
-                              style: TextButton.styleFrom(
-                                padding: EdgeInsets.zero,
+                            if (issue.id != null)
+                              StreamBuilder<bool>(
+                                stream: widget.backend!.watchVote(issue.id!),
+                                builder: (context, snapshot) => TextButton.icon(
+                                  icon: Icon(
+                                    snapshot.data == true
+                                        ? Icons.thumb_up
+                                        : Icons.thumb_up_outlined,
+                                  ),
+                                  label: Text('${issue.votes}'),
+                                  onPressed: !snapshot.hasData
+                                      ? null
+                                      : () async {
+                                          try {
+                                            await widget.backend!.vote(
+                                              issue.id!,
+                                              !snapshot.data!,
+                                            );
+                                          } catch (_) {
+                                            if (context.mounted) {
+                                              ScaffoldMessenger.of(
+                                                context,
+                                              ).showSnackBar(
+                                                const SnackBar(
+                                                  content: Text(
+                                                    'Could not update your vote.',
+                                                  ),
+                                                ),
+                                              );
+                                            }
+                                          }
+                                        },
+                                ),
+                              )
+                            else
+                              TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  padding: EdgeInsets.zero,
+                                ),
+                                onPressed: () => setState(() {
+                                  if (!_upvoted.remove(issue)) {
+                                    _upvoted.add(issue);
+                                  }
+                                }),
+                                icon: Icon(
+                                  _upvoted.contains(issue)
+                                      ? Icons.thumb_up
+                                      : Icons.thumb_up_outlined,
+                                  size: 16,
+                                ),
+                                label: Text(
+                                  '${issue.votes + (_upvoted.contains(issue) ? 1 : 0)}',
+                                ),
                               ),
-                              onPressed: () => setState(() {
-                                if (!_upvoted.remove(issue)) {
-                                  _upvoted.add(issue);
-                                }
-                              }),
-                              icon: Icon(
-                                _upvoted.contains(issue)
-                                    ? Icons.thumb_up
-                                    : Icons.thumb_up_outlined,
-                                size: 16,
-                              ),
-                              label: Text(
-                                '${issue.votes + (_upvoted.contains(issue) ? 1 : 0)}',
-                              ),
-                            ),
                             Icon(
                               Icons.chat_bubble_outline,
                               size: 16,
@@ -280,7 +419,34 @@ class _HomePageState extends State<HomePage> {
             _openMyIssues();
             return;
           }
-          _showPreviewMessage('Profile');
+          final signOut = widget.onSignOut;
+          if (signOut == null) {
+            _showPreviewMessage('Profile');
+            return;
+          }
+          showModalBottomSheet<void>(
+            context: context,
+            builder: (sheetContext) => SafeArea(
+              child: ListTile(
+                leading: const Icon(Icons.logout),
+                title: const Text('Sign out'),
+                onTap: () async {
+                  Navigator.of(sheetContext).pop();
+                  try {
+                    await signOut();
+                  } catch (_) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Sign out failed. Try again.'),
+                        ),
+                      );
+                    }
+                  }
+                },
+              ),
+            ),
+          );
         },
         destinations: const [
           NavigationDestination(

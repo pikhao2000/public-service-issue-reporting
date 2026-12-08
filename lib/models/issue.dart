@@ -1,8 +1,11 @@
+import 'package:image_picker/image_picker.dart';
+
 enum IssueStatus {
   pending('Pending'),
   verified('Verified'),
   inProgress('In Progress'),
   resolved('Resolved'),
+  rejected('Rejected'),
   urgent('Urgent');
 
   const IssueStatus(this.label);
@@ -17,16 +20,24 @@ class Issue {
     required this.category,
     required this.description,
     this.council,
+    this.pin,
+    this.id,
+    this.aiAssisted = false,
+    this.attachments = const [],
     this.status = IssueStatus.pending,
     this.votes = 0,
     this.comments = 0,
   });
 
   final String title;
+  final String? id;
+  final bool aiAssisted;
+  final List<XFile> attachments;
   final String area;
   final String category;
   final String description;
   final String? council;
+  final ({double latitude, double longitude})? pin;
   final IssueStatus status;
   final int votes;
   final int comments;

@@ -1,0 +1,20 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /issueMedia/{issueId}/{attachmentId} {
+      function profile() {
+        return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+      }
+      function issue() {
+        return firestore.get(/databases/(default)/documents/issues/$(issueId)).data;
+      }
+      allow read: if request.auth != null && profile().accountStatus == 'active'
+        && (issue().userId == request.auth.uid || issue().moderationStatus in ['visible','approved']
+          || (profile().role == 'admin' && request.auth.token.get('admin',false)));
+      allow create: if request.auth != null && profile().accountStatus == 'active'
+        && issue().userId == request.auth.uid && issue().moderationStatus == 'pending_review'
+        && request.resource.size > 0 && request.resource.size <= 20 * 1024 * 1024
+        && request.resource.contentType.matches('(image/(jpeg|png|webp)|video/mp4)');
+    }
+  }
+}

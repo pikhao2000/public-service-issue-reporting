@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
+import '../services/firebase_backend.dart';
+import 'admin_dashboard_page.dart';
 import 'home_page.dart';
 import 'register_page.dart';
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key});
+  const LoginPage({super.key, this.backend});
+
+  final FirebaseBackend? backend;
 
   @override
   State<LoginPage> createState() => _LoginPageState();
@@ -18,7 +23,17 @@ class _LoginPageState extends State<LoginPage> {
   static const _border = Color(0xFFD0D5DD);
 
   final _formKey = GlobalKey<FormState>();
+  final _email = TextEditingController();
+  final _password = TextEditingController();
   bool _hidePassword = true;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _email.dispose();
+    _password.dispose();
+    super.dispose();
+  }
 
   void _showMessage(String message) {
     ScaffoldMessenger.of(
@@ -26,13 +41,58 @@ class _LoginPageState extends State<LoginPage> {
     ).showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void _login() {
-    if (!_formKey.currentState!.validate()) return;
+  Future<void> _login() async {
+    if (_busy || !_formKey.currentState!.validate()) return;
 
     FocusScope.of(context).unfocus();
+    final backend = widget.backend;
+    if (backend != null) {
+      await _runAuthAction(() async {
+        await backend.auth.signInWithEmailAndPassword(
+          email: _email.text.trim(),
+          password: _password.text,
+        );
+      });
+      return;
+    }
     Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(builder: (context) => const HomePage()),
     );
+  }
+
+  Future<void> _runAuthAction(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await action();
+    } on FirebaseAuthException catch (error) {
+      if (mounted) _showMessage(error.message ?? 'Authentication failed.');
+    } catch (_) {
+      if (mounted) _showMessage('Could not contact Firebase. Try again.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _resetPassword() async {
+    final backend = widget.backend;
+    if (backend == null) {
+      _showMessage('Password reset is available in Firebase mode.');
+      return;
+    }
+    final email = _email.text.trim();
+    if (email.isEmpty) {
+      _showMessage('Enter your email address first.');
+      return;
+    }
+    await _runAuthAction(() async {
+      await backend.auth.sendPasswordResetEmail(email: email);
+      if (mounted) {
+        _showMessage(
+          'If an account exists, check your email for a reset link.',
+        );
+      }
+    });
   }
 
   void _openRegisterPage() {
@@ -40,8 +100,23 @@ class _LoginPageState extends State<LoginPage> {
 
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (registerContext) =>
-            RegisterPage(onLogin: () => Navigator.of(registerContext).pop()),
+        builder: (registerContext) {
+          final backend = widget.backend;
+          return RegisterPage(
+            onLogin: () => Navigator.of(registerContext).pop(),
+            onCreateAccount: backend == null
+                ? null
+                : (email, password) async {
+                    await backend.auth.createUserWithEmailAndPassword(
+                      email: email,
+                      password: password,
+                    );
+                    if (registerContext.mounted) {
+                      Navigator.of(registerContext).pop();
+                    }
+                  },
+          );
+        },
       ),
     );
   }
@@ -126,9 +201,16 @@ class _LoginPageState extends State<LoginPage> {
                             ),
                             const SizedBox(height: 28),
 
-                            const Text('Email or Username', style: labelStyle),
+                            Text(
+                              widget.backend == null
+                                  ? 'Email or Username'
+                                  : 'Email address',
+                              style: labelStyle,
+                            ),
                             const SizedBox(height: 6),
                             TextFormField(
+                              controller: _email,
+                              keyboardType: TextInputType.emailAddress,
                               decoration: _fieldDecoration('you@example.com'),
                               textInputAction: TextInputAction.next,
                               autocorrect: false,
@@ -147,14 +229,13 @@ class _LoginPageState extends State<LoginPage> {
                                 const Text('Password', style: labelStyle),
                                 TextButton(
                                   style: linkStyle,
-                                  onPressed: () => _showMessage(
-                                    'Password reset is not connected yet.',
-                                  ),
+                                  onPressed: _busy ? null : _resetPassword,
                                   child: const Text('Forgot Password?'),
                                 ),
                               ],
                             ),
                             TextFormField(
+                              controller: _password,
                               obscureText: _hidePassword,
                               autocorrect: false,
                               enableSuggestions: false,
@@ -190,7 +271,7 @@ class _LoginPageState extends State<LoginPage> {
                             const SizedBox(height: 20),
 
                             FilledButton(
-                              onPressed: _login,
+                              onPressed: _busy ? null : _login,
                               style: FilledButton.styleFrom(
                                 backgroundColor: _blue,
                                 foregroundColor: Colors.white,
@@ -212,11 +293,22 @@ class _LoginPageState extends State<LoginPage> {
                                 ),
                                 TextButton(
                                   style: linkStyle,
-                                  onPressed: _openRegisterPage,
+                                  onPressed: _busy ? null : _openRegisterPage,
                                   child: const Text('Sign Up'),
                                 ),
                               ],
                             ),
+                            if (widget.backend == null)
+                              TextButton(
+                                onPressed: () =>
+                                    Navigator.of(context).push<void>(
+                                      MaterialPageRoute(
+                                        builder: (_) =>
+                                            const AdminDashboardPage(),
+                                      ),
+                                    ),
+                                child: const Text('Preview Admin Dashboard'),
+                              ),
                           ],
                         ),
                       ),

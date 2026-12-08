@@ -4,6 +4,33 @@ import 'package:issue_report/main.dart';
 import 'package:issue_report/screens/home_page.dart';
 
 void main() {
+  testWidgets('Admin preview verifies a pending report', (tester) async {
+    await tester.pumpWidget(const MyApp());
+    final preview = find.text('Preview Admin Dashboard');
+    await tester.ensureVisible(preview);
+    await tester.tap(preview);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review Pending Issues'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Broken streetlight near Tamarind Square'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('New status'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Verified').last);
+    await tester.pumpAndSettle();
+    final update = find.text('Update Status');
+    await tester.dragUntilVisible(
+      update.hitTestable(),
+      find.byType(ListView),
+      const Offset(0, -180),
+    );
+    await tester.tap(update);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    expect(find.text('Majlis Perbandaran Sepang · Verified'), findsOneWidget);
+  });
+
   testWidgets('My Issues lists submitted reports and opens their details', (
     tester,
   ) async {
@@ -26,7 +53,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(fields.at(1), 'A cracked slab is blocking access.');
     await tester.enterText(fields.at(2), 'Main Street');
-    await tester.ensureVisible(find.text('Submit'));
+    await tester.dragUntilVisible(
+      find.text('Submit'),
+      find.byType(ListView),
+      const Offset(0, -200),
+    );
     await tester.tap(find.text('Submit'));
     await tester.pumpAndSettle();
 

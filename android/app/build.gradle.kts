@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
@@ -24,7 +26,13 @@ android {
         applicationId = "com.example.issue_report"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        minSdk = maxOf(24, flutter.minSdkVersion)
+        val mapsKey = providers.gradleProperty("dart-defines").orNull.orEmpty()
+            .split(",").filter { it.isNotEmpty() }
+            .map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
+            .firstOrNull { it.startsWith("GOOGLE_MAPS_ANDROID_API_KEY=") }
+            ?.substringAfter("=")
+        manifestPlaceholders["mapsApiKey"] = mapsKey.orEmpty()
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName

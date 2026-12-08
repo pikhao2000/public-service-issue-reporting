@@ -1,0 +1,87 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function activeUser() {
+      return request.auth != null
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'active';
+    }
+
+    function admin() {
+      return activeUser() && request.auth.token.get('admin', false) == true
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function canReadIssue(issue) {
+      return admin() || (activeUser() && (
+        issue.userId == request.auth.uid
+        || issue.moderationStatus in ['visible', 'approved']
+      ));
+    }
+
+    match /users/{uid} {
+      allow get: if (request.auth != null && request.auth.uid == uid) || admin();
+      allow create: if request.auth != null && request.auth.uid == uid
+        && request.auth.token.get('admin', false) == false
+        && request.resource.data.keys().hasOnly(['displayName', 'email', 'role', 'accountStatus', 'createdAt'])
+        && request.resource.data.displayName == ''
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.role == 'citizen'
+        && request.resource.data.accountStatus == 'active'
+        && request.resource.data.createdAt == request.time;
+      allow list: if admin();
+    }
+
+    match /publicAuthorities/{id} {
+      allow read: if admin() || (activeUser() && resource.data.isActive == true);
+    }
+
+    match /authorities/{id} {
+      allow read: if admin();
+    }
+
+    match /categories/{id} {
+      allow read: if admin() || (activeUser() && resource.data.isActive == true);
+    }
+
+    match /issues/{issueId} {
+      allow read: if canReadIssue(resource.data);
+
+      match /statusLogs/{logId} {
+        allow read: if canReadIssue(get(/databases/$(database)/documents/issues/$(issueId)).data);
+      }
+
+      match /privateStatusNotes/{logId} {
+        allow read: if admin();
+      }
+
+      match /emailLogs/{attemptId} {
+        allow read: if admin();
+      }
+
+      match /votes/{uid} {
+        allow get: if activeUser() && request.auth.uid == uid
+          && canReadIssue(get(/databases/$(database)/documents/issues/$(issueId)).data);
+      }
+
+      match /attachments/{attachmentId} {
+        allow read: if canReadIssue(get(/databases/$(database)/documents/issues/$(issueId)).data);
+      }
+
+      match /comments/{commentId} {
+        allow read: if admin() || (
+          canReadIssue(get(/databases/$(database)/documents/issues/$(issueId)).data)
+          && (resource.data.userId == request.auth.uid
+            || resource.data.moderationStatus in ['visible', 'approved'])
+        );
+      }
+    }
+
+    match /{path=**}/emailLogs/{attemptId} {
+      allow list: if admin();
+    }
+
+    match /adminLogs/{logId} {
+      allow read: if admin();
+    }
+  }
+}

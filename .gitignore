@@ -32,6 +32,11 @@ migrate_working_dir/
 .pub/
 /build/
 /coverage/
+/functions/node_modules/
+/firebase.android.json
+/google-services.json
+firebase-debug*.log
+firestore-debug*.log
 
 # Symbolication related
 app.*.symbols
@@ -43,3 +48,8 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+/functions/.secret.local
+/functions/.env.local
+/.firebase/
+*-debug.log

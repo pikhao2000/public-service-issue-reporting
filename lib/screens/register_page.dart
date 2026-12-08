@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 class RegisterPage extends StatefulWidget {
   const RegisterPage({
@@ -9,7 +10,7 @@ class RegisterPage extends StatefulWidget {
     this.onPrivacy,
   });
 
-  final void Function(String email, String password)? onCreateAccount;
+  final Future<void> Function(String email, String password)? onCreateAccount;
   final VoidCallback? onLogin;
   final VoidCallback? onTerms;
   final VoidCallback? onPrivacy;
@@ -31,6 +32,7 @@ class _RegisterPageState extends State<RegisterPage> {
 
   bool _hidePassword = true;
   bool _hideConfirmation = true;
+  bool _creating = false;
 
   @override
   void dispose() {
@@ -39,8 +41,8 @@ class _RegisterPageState extends State<RegisterPage> {
     super.dispose();
   }
 
-  void _submit() {
-    if (!_formKey.currentState!.validate()) return;
+  Future<void> _submit() async {
+    if (_creating || !_formKey.currentState!.validate()) return;
 
     FocusScope.of(context).unfocus();
 
@@ -48,12 +50,35 @@ class _RegisterPageState extends State<RegisterPage> {
     final email = _emailController.text.trim();
 
     if (createAccount != null) {
-      createAccount(email, _passwordController.text);
+      setState(() => _creating = true);
+      try {
+        await createAccount(email, _passwordController.text);
+      } on FirebaseAuthException catch (error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(error.message ?? 'Could not create the account.'),
+            ),
+          );
+        }
+      } catch (_) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Could not create the account. Try again.'),
+            ),
+          );
+        }
+      } finally {
+        if (mounted) setState(() => _creating = false);
+      }
       return;
     }
 
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Form is valid. Registration is not connected yet.')),
+      const SnackBar(
+        content: Text('Form is valid. Registration is not connected yet.'),
+      ),
     );
   }
 
@@ -62,10 +87,7 @@ class _RegisterPageState extends State<RegisterPage> {
       hintText: hint,
       hintStyle: const TextStyle(color: _muted, fontSize: 14),
       isDense: true,
-      contentPadding: const EdgeInsets.symmetric(
-        horizontal: 14,
-        vertical: 13,
-      ),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),
         borderSide: const BorderSide(color: _border),
@@ -129,8 +151,7 @@ class _RegisterPageState extends State<RegisterPage> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             return SingleChildScrollView(
-              keyboardDismissBehavior:
-                  ScrollViewKeyboardDismissBehavior.onDrag,
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               child: ConstrainedBox(
                 constraints: BoxConstraints(minHeight: constraints.maxHeight),
                 child: Center(
@@ -184,8 +205,9 @@ class _RegisterPageState extends State<RegisterPage> {
                                 validator: (value) {
                                   final email = value?.trim() ?? '';
                                   if (email.isEmpty) return 'Enter your email.';
-                                  final emailPattern =
-                                      RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+                                  final emailPattern = RegExp(
+                                    r'^[^@\s]+@[^@\s]+\.[^@\s]+$',
+                                  );
                                   if (!emailPattern.hasMatch(email)) {
                                     return 'Enter a valid email address.';
                                   }
@@ -200,7 +222,9 @@ class _RegisterPageState extends State<RegisterPage> {
                                 obscureText: _hidePassword,
                                 autocorrect: false,
                                 enableSuggestions: false,
-                                autofillHints: const [AutofillHints.newPassword],
+                                autofillHints: const [
+                                  AutofillHints.newPassword,
+                                ],
                                 textInputAction: TextInputAction.next,
                                 decoration: _inputDecoration(
                                   'Enter your password',
@@ -232,7 +256,8 @@ class _RegisterPageState extends State<RegisterPage> {
                                   suffixIcon: _visibilityButton(
                                     _hideConfirmation,
                                     () => setState(
-                                      () => _hideConfirmation = !_hideConfirmation,
+                                      () => _hideConfirmation =
+                                          !_hideConfirmation,
                                     ),
                                   ),
                                 ),
@@ -254,19 +279,25 @@ class _RegisterPageState extends State<RegisterPage> {
                                 children: [
                                   const Text(
                                     'By creating an account, you agree to our',
-                                    style: TextStyle(color: _muted, fontSize: 12),
+                                    style: TextStyle(
+                                      color: _muted,
+                                      fontSize: 12,
+                                    ),
                                   ),
                                   _link('Terms of Service', widget.onTerms),
                                   const Text(
                                     'and',
-                                    style: TextStyle(color: _muted, fontSize: 12),
+                                    style: TextStyle(
+                                      color: _muted,
+                                      fontSize: 12,
+                                    ),
                                   ),
                                   _link('Privacy Policy', widget.onPrivacy),
                                 ],
                               ),
                               const SizedBox(height: 12),
                               FilledButton(
-                                onPressed: _submit,
+                                onPressed: _creating ? null : _submit,
                                 style: FilledButton.styleFrom(
                                   backgroundColor: _blue,
                                   foregroundColor: Colors.white,
@@ -284,7 +315,10 @@ class _RegisterPageState extends State<RegisterPage> {
                                 children: [
                                   const Text(
                                     'Already have an account?',
-                                    style: TextStyle(color: _muted, fontSize: 12),
+                                    style: TextStyle(
+                                      color: _muted,
+                                      fontSize: 12,
+                                    ),
                                   ),
                                   _link('Log In', widget.onLogin),
                                 ],
