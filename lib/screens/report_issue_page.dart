@@ -205,9 +205,16 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
       } catch (error) {
         if (!mounted) return;
         setState(() => _saving = false);
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Submission failed: $error')));
+        final message = switch (error) {
+          FirebaseFunctionsException(code: 'not-found') =>
+            'The reporting service is unavailable.',
+          FirebaseFunctionsException(:final message) =>
+            message ?? 'Could not submit the report.',
+          _ => 'Could not submit the report.',
+        };
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('$message Your draft is still in the form.')),
+        );
         return;
       }
     }

@@ -55,6 +55,8 @@ class _AdminDashboardPageState extends State<AdminDashboardPage> {
                 description: issue.description,
                 address: issue.address,
                 authority: issue.authority,
+                category: issue.category,
+                createdAt: issue.createdAt,
                 status: status,
               );
             });

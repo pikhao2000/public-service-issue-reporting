@@ -77,18 +77,24 @@ class FirebaseBackend {
   Stream<List<Issue>> citizenIssues({required bool mine}) {
     final reports = _db.collection('issues');
     final query = mine
-        ? reports
-              .where('userId', isEqualTo: auth.currentUser!.uid)
-              .orderBy('createdAt', descending: true)
-        : reports
-              .where('moderationStatus', whereIn: ['approved', 'visible'])
-              .orderBy('voteCount', descending: true);
-    return query.snapshots().map(
-      (result) => (mine ? result.docs.reversed : result.docs).map((doc) {
+        ? reports.where('userId', isEqualTo: auth.currentUser!.uid)
+        : reports.where('moderationStatus', whereIn: ['approved', 'visible']);
+    return query.snapshots().map((result) {
+      final docs = result.docs.toList();
+      if (mine) {
+        final earliest = Timestamp(0, 0);
+        docs.sort(
+          (a, b) => (a.data()['createdAt'] as Timestamp? ?? earliest).compareTo(
+            b.data()['createdAt'] as Timestamp? ?? earliest,
+          ),
+        );
+      }
+      return docs.map((doc) {
         final d = doc.data();
         final point = d['location'] as GeoPoint?;
         return Issue(
           id: doc.id,
+          createdAt: (d['createdAt'] as Timestamp?)?.toDate(),
           title: d['title'],
           area: d['address'],
           category: d['categoryName'] ?? d['categoryId'],
@@ -103,8 +109,8 @@ class FirebaseBackend {
             d['status'] == 'in_progress' ? 'inProgress' : d['status'],
           ),
         );
-      }).toList(),
-    );
+      }).toList();
+    });
   }
 
   Future<Map<String, String>> activeOptions(
@@ -119,6 +125,49 @@ class FirebaseBackend {
   }
 
   Future<void> submitReport(String requestId, Issue issue) async {
+    try {
+      await _submitWithFunctions(requestId, issue);
+    } on FirebaseFunctionsException catch (error) {
+      if (error.code != 'not-found') rethrow;
+      if (issue.attachments.isNotEmpty) {
+        throw FirebaseFunctionsException(
+          code: 'failed-precondition',
+          message:
+              'Cloud attachments are unavailable. Remove the attachments to submit this report.',
+        );
+      }
+      final category = await _db
+          .collection('categories')
+          .doc(issue.category)
+          .get();
+      final authority = await _db
+          .collection('publicAuthorities')
+          .doc(issue.council)
+          .get();
+      final pin = issue.pin;
+      final timestamp = FieldValue.serverTimestamp();
+      await _db.collection('issues').doc(requestId).set({
+        'userId': auth.currentUser!.uid,
+        'categoryId': issue.category,
+        'categoryName': category.get('categoryName'),
+        'authorityId': issue.council,
+        'authorityName': authority.get('authorityName'),
+        'title': issue.title,
+        'description': issue.description,
+        'address': issue.area,
+        'location': pin == null ? null : GeoPoint(pin.latitude, pin.longitude),
+        'status': 'pending',
+        'moderationStatus': 'pending_review',
+        'aiAssisted': issue.aiAssisted,
+        'voteCount': 0,
+        'commentCount': 0,
+        'createdAt': timestamp,
+        'updatedAt': timestamp,
+      });
+    }
+  }
+
+  Future<void> _submitWithFunctions(String requestId, Issue issue) async {
     await _functions.httpsCallable('submitIssue').call({
       'requestId': requestId,
       'aiAssisted': issue.aiAssisted,
@@ -157,6 +206,15 @@ class FirebaseBackend {
   }
 
   Future<List<String>> potentialDuplicates(Issue issue) async {
+    try {
+      return await _findPotentialDuplicates(issue);
+    } on FirebaseFunctionsException catch (error) {
+      if (error.code == 'not-found') return [];
+      rethrow;
+    }
+  }
+
+  Future<List<String>> _findPotentialDuplicates(Issue issue) async {
     final result = await _functions
         .httpsCallable('findPotentialDuplicates')
         .call({'categoryId': issue.category, 'address': issue.area});
@@ -166,11 +224,39 @@ class FirebaseBackend {
   }
 
   Future<void> approveReport(AdminIssue issue) async {
-    await _functions.httpsCallable('moderateIssue').call({
-      'issueId': issue.id,
-      'status': 'approved',
-      'expectedStatus': issue.moderationStatus,
-    });
+    try {
+      await _functions.httpsCallable('moderateIssue').call({
+        'issueId': issue.id,
+        'status': 'approved',
+        'expectedStatus': issue.moderationStatus,
+      });
+    } on FirebaseFunctionsException catch (error) {
+      if (error.code != 'not-found') rethrow;
+      final report = _db.collection('issues').doc(issue.id);
+      final log = _db.collection('adminLogs').doc();
+      await _db.runTransaction((transaction) async {
+        final current = await transaction.get(report);
+        if (current.data()?['moderationStatus'] != 'pending_review') {
+          throw StateError('The report is no longer pending review.');
+        }
+        final time = FieldValue.serverTimestamp();
+        transaction.update(report, {
+          'moderationStatus': 'approved',
+          'updatedAt': time,
+          'moderationLogId': log.id,
+        });
+        transaction.set(log, {
+          'adminId': auth.currentUser!.uid,
+          'actionType': 'moderate_issue',
+          'targetType': 'issue',
+          'targetId': issue.id,
+          'previousStatus': 'pending_review',
+          'newStatus': 'approved',
+          'reason': '',
+          'createdAt': time,
+        });
+      });
+    }
   }
 
   Stream<bool> watchVote(String id) => _db
@@ -182,10 +268,34 @@ class FirebaseBackend {
       .map((d) => d.exists);
 
   Future<void> vote(String id, bool voted) async {
-    await _functions.httpsCallable('setIssueVote').call({
-      'issueId': id,
-      'voted': voted,
-    });
+    try {
+      await _functions.httpsCallable('setIssueVote').call({
+        'issueId': id,
+        'voted': voted,
+      });
+    } on FirebaseFunctionsException catch (error) {
+      if (error.code != 'not-found') rethrow;
+      final uid = auth.currentUser!.uid;
+      final report = _db.collection('issues').doc(id);
+      final ownVote = report.collection('votes').doc(uid);
+      await _db.runTransaction((transaction) async {
+        final issue = await transaction.get(report);
+        final existing = await transaction.get(ownVote);
+        if (existing.exists == voted) return;
+        final count = issue.data()?['voteCount'] as int? ?? 0;
+        if (voted) {
+          transaction.set(ownVote, {
+            'userId': uid,
+            'createdAt': FieldValue.serverTimestamp(),
+          });
+        } else {
+          transaction.delete(ownVote);
+        }
+        transaction.update(report, {
+          'voteCount': voted ? count + 1 : (count > 0 ? count - 1 : 0),
+        });
+      });
+    }
   }
 
   Future<void> updateStatus(
@@ -194,19 +304,64 @@ class FirebaseBackend {
     String? publicRemarks,
     String? internalNote,
   }) async {
-    await _functions.httpsCallable('updateIssueStatus').call({
-      'issueId': issue.id,
-      'expectedStatus': issue.status,
-      'status': status,
-      if (publicRemarks != null) 'publicRemarks': publicRemarks,
-      if (internalNote != null) 'internalNote': internalNote,
-    });
+    try {
+      await _functions.httpsCallable('updateIssueStatus').call({
+        'issueId': issue.id,
+        'expectedStatus': issue.status,
+        'status': status,
+        if (publicRemarks != null) 'publicRemarks': publicRemarks,
+        if (internalNote != null) 'internalNote': internalNote,
+      });
+    } on FirebaseFunctionsException catch (error) {
+      if (error.code != 'not-found') rethrow;
+      final report = _db.collection('issues').doc(issue.id);
+      final log = report.collection('statusLogs').doc();
+      await _db.runTransaction((transaction) async {
+        final current = await transaction.get(report);
+        if (current.data()?['status'] != issue.status) {
+          throw FirebaseFunctionsException(
+            code: 'failed-precondition',
+            message: 'The issue changed. Reopen it and try again.',
+          );
+        }
+        final uid = auth.currentUser!.uid;
+        final time = FieldValue.serverTimestamp();
+        transaction.update(report, {
+          'status': status,
+          'updatedAt': time,
+          'statusUpdateId': log.id,
+        });
+        transaction.set(log, {
+          'previousStatus': issue.status,
+          'newStatus': status,
+          'remarks': publicRemarks ?? '',
+          'updatedAt': time,
+        });
+        transaction.set(report.collection('privateStatusNotes').doc(log.id), {
+          'updatedBy': uid,
+          'internalNote': internalNote,
+          'createdAt': time,
+        });
+        transaction.set(_db.collection('adminLogs').doc(log.id), {
+          'adminId': uid,
+          'actionType': 'update_issue_status',
+          'targetType': 'issue',
+          'targetId': issue.id,
+          'statusUpdateId': log.id,
+          'previousStatus': issue.status,
+          'newStatus': status,
+          'createdAt': time,
+        });
+      });
+    }
   }
 }
 
 class AdminIssue {
   const AdminIssue({
     this.moderationStatus,
+    this.category,
+    this.createdAt,
     required this.id,
     required this.title,
     required this.description,
@@ -225,13 +380,17 @@ class AdminIssue {
       title: data['title'] as String,
       description: data['description'] as String,
       address: data['address'] as String,
-      authority: data['authorityId'] as String,
+      authority: (data['authorityName'] ?? data['authorityId']) as String,
+      category: (data['categoryName'] ?? data['categoryId']) as String?,
+      createdAt: (data['createdAt'] as Timestamp?)?.toDate(),
       status: data['status'] as String,
     );
   }
 
   final String id;
   final String? moderationStatus;
+  final String? category;
+  final DateTime? createdAt;
   final String title;
   final String description;
   final String address;

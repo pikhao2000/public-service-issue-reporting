@@ -73,147 +73,161 @@ class _AdminIssuePageState extends State<AdminIssuePage> {
       'in_progress' => ['resolved', 'rejected'],
       _ => <String>[],
     };
+    final theme = Theme.of(context);
+    final blue = theme.colorScheme.primary;
+    final date = issue.createdAt;
+    final statuses = {
+      'pending',
+      if (issue.status == 'verified' || options.contains('verified')) 'verified',
+      'in_progress',
+      'resolved',
+      'rejected',
+      issue.status,
+      ...options,
+    };
+    final selected = _status ?? issue.status;
     return Scaffold(
-      backgroundColor: const Color(0xFFEFF1FF),
-      appBar: AppBar(
-        title: Text(
-          'Issue #${issue.id}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-      ),
-
+      appBar: AppBar(title: const Text('Update Issue'), centerTitle: true),
       body: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
+          constraints: const BoxConstraints(maxWidth: 560),
           child: ListView(
             padding: const EdgeInsets.all(16),
             children: [
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Complaint Summary',
-                        style: Theme.of(context).textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        issue.title,
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          const Icon(Icons.location_on_outlined, size: 18),
-                          const SizedBox(width: 6),
-                          Expanded(child: Text(issue.address)),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          const Icon(Icons.account_balance_outlined, size: 18),
-                          const SizedBox(width: 6),
-                          Expanded(child: Text(issue.authority)),
-                        ],
-                      ),
-                      const Divider(height: 22),
-                      Text(issue.description),
-                    ],
-                  ),
+              Text(
+                issue.title,
+                style: theme.textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w800,
                 ),
               ),
               const SizedBox(height: 8),
               Card(
                 child: Padding(
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.all(12),
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Status & Routing',
-                        style: Theme.of(context).textTheme.titleMedium,
+                      _summaryRow('Location', issue.address),
+                      const Divider(height: 1),
+                      _summaryRow('Category', issue.category ?? 'Unavailable'),
+                      const Divider(height: 1),
+                      _summaryRow(
+                        'Date',
+                        date == null
+                            ? 'Unavailable'
+                            : MaterialLocalizations.of(
+                                context,
+                              ).formatCompactDate(date.toLocal()),
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Current status: ${AdminIssue.statusLabel(issue.status)}',
-                      ),
-                      if (options.isEmpty)
-                        const Padding(
-                          padding: EdgeInsets.only(top: 12),
-                          child: Text(
-                            'This report has reached its final status.',
-                          ),
-                        )
-                      else ...[
-                        const SizedBox(height: 16),
-                        DropdownButtonFormField<String>(
-                          decoration: const InputDecoration(
-                            labelText: 'New status',
-                          ),
-                          items: [
-                            for (final status in options)
-                              DropdownMenuItem(
-                                value: status,
-                                child: Text(AdminIssue.statusLabel(status)),
-                              ),
-                          ],
-                          onChanged: _saving
-                              ? null
-                              : (status) => setState(() => _status = status),
-                        ),
-                        const SizedBox(height: 16),
-                      ],
+                      const Divider(height: 1),
+                      _summaryRow('Description', issue.description),
                     ],
                   ),
                 ),
               ),
-              if (widget.live) AdminIssueActivity(issueId: issue.id),
-              if (options.isNotEmpty)
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          'Admin Notes',
-                          style: Theme.of(context).textTheme.titleMedium,
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _remarks,
-                          enabled: !_saving,
-                          maxLength: 2000,
-                          decoration: const InputDecoration(
-                            labelText: 'Public remarks',
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        TextField(
-                          controller: _note,
-                          enabled: !_saving,
-                          maxLength: 5000,
-                          decoration: const InputDecoration(
-                            labelText: 'Private admin note',
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        FilledButton(
-                          onPressed: _status == null || _saving ? null : _save,
-                          child: Text(_saving ? 'Saving…' : 'Update Status'),
-                        ),
-                      ],
+              const SizedBox(height: 18),
+              Text(
+                'Select New Status',
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final status in statuses)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: OutlinedButton.icon(
+                    onPressed: _saving || !options.contains(status)
+                        ? null
+                        : () => setState(() => _status = status),
+                    style: OutlinedButton.styleFrom(
+                      alignment: Alignment.centerLeft,
+                      minimumSize: const Size(0, 46),
+                      foregroundColor: selected == status
+                          ? Colors.white
+                          : theme.colorScheme.onSurface,
+                      backgroundColor: selected == status ? blue : null,
+                      disabledBackgroundColor: selected == status ? blue : null,
+                      disabledForegroundColor: selected == status
+                          ? Colors.white
+                          : theme.disabledColor,
+                      side: BorderSide(
+                        color: selected == status
+                            ? blue
+                            : const Color(0xFFD0D5DD),
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(9),
+                      ),
                     ),
+                    icon: Icon(
+                      selected == status
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_unchecked,
+                      size: 18,
+                    ),
+                    label: Text(AdminIssue.statusLabel(status)),
                   ),
+                ),
+              if (options.isEmpty)
+                const Text('This report has reached its final status.'),
+              if (widget.live)
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('Admin tools'),
+                  children: [
+                    if (options.isNotEmpty) ...[
+                      TextField(
+                        controller: _remarks,
+                        enabled: !_saving,
+                        maxLength: 2000,
+                        decoration: const InputDecoration(
+                          labelText: 'Public remarks',
+                        ),
+                      ),
+                      TextField(
+                        controller: _note,
+                        enabled: !_saving,
+                        maxLength: 5000,
+                        decoration: const InputDecoration(
+                          labelText: 'Private admin note',
+                        ),
+                      ),
+                    ],
+                    AdminIssueActivity(issueId: issue.id),
+                  ],
                 ),
             ],
           ),
         ),
       ),
+      bottomNavigationBar: SafeArea(
+        minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+        child: Align(
+          alignment: Alignment.center,
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 528),
+            child: FilledButton(
+              onPressed: _status == null || _saving ? null : _save,
+              child: Text(_saving ? 'Saving…' : 'Update Status'),
+            ),
+          ),
+        ),
+      ),
     );
   }
+
+  Widget _summaryRow(String label, String value) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 9),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        SizedBox(
+          width: 88,
+          child: Text(label, style: const TextStyle(color: Color(0xFF52647A))),
+        ),
+        Expanded(child: Text(value)),
+      ],
+    ),
+  );
 }

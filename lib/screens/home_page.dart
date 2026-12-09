@@ -174,6 +174,7 @@ class _HomePageState extends State<HomePage> {
           (_categoryFilter == null || issue.category == _categoryFilter) &&
           (_areaFilter == null || issue.area == _areaFilter);
     }).toList()..sort((a, b) => b.votes.compareTo(a.votes));
+    final hasVotes = issues.any((issue) => issue.votes > 0);
 
     return Scaffold(
       backgroundColor: const Color(0xFFF1F2F7),
@@ -245,10 +246,10 @@ class _HomePageState extends State<HomePage> {
             children: [
               Row(
                 children: [
-                  const Icon(Icons.star, size: 20),
+                  Icon(hasVotes ? Icons.star : Icons.list_alt, size: 20),
                   const SizedBox(width: 6),
                   Text(
-                    'Most Upvoted Issues',
+                    hasVotes ? 'Most Upvoted Issues' : 'Reported Issues',
                     style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.bold,
                     ),

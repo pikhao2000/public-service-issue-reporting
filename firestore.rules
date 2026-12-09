@@ -45,13 +45,95 @@ service cloud.firestore {
 
     match /issues/{issueId} {
       allow read: if canReadIssue(resource.data);
+      allow update: if admin() && validStatusUpdate();
+      allow update: if admin() && validFeedApproval();
+      allow update: if validVoteChange(resource.data, request.resource.data);
+
+      function validVoteChange(before, after) {
+        let vote = /databases/$(database)/documents/issues/$(issueId)/votes/$(request.auth.uid);
+        let count = before.get('voteCount', 0);
+        return activeUser() && request.auth.token.get('admin', false) == false
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'citizen'
+          && before.moderationStatus in ['approved', 'visible']
+          && after.diff(before).affectedKeys().hasOnly(['voteCount'])
+          && after.voteCount is int && after.voteCount >= 0
+          && ((!exists(vote) && existsAfter(vote) && after.voteCount == count + 1)
+            || (exists(vote) && !existsAfter(vote)
+              && after.voteCount == (count > 0 ? count - 1 : 0)));
+      }
+
+      function validFeedApproval() {
+        let d = request.resource.data;
+        return resource.data.moderationStatus == 'pending_review'
+          && d.moderationStatus == 'approved' && d.updatedAt == request.time
+          && d.diff(resource.data).affectedKeys().hasOnly(['moderationStatus', 'moderationLogId', 'updatedAt'])
+          && d.moderationLogId is string
+          && getAfter(/databases/$(database)/documents/adminLogs/$(d.moderationLogId)).data.createdAt == request.time;
+      }
+
+      function validStatusUpdate() {
+        let d = request.resource.data;
+        let before = resource.data.status;
+        let after = d.status;
+        return d.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'statusUpdateId'])
+          && d.updatedAt == request.time && d.statusUpdateId is string
+          && ((before == 'pending' && after in ['verified', 'rejected'])
+            || (before == 'verified' && after in ['in_progress', 'rejected'])
+            || (before == 'in_progress' && after in ['resolved', 'rejected']))
+          && getAfter(/databases/$(database)/documents/issues/$(issueId)/statusLogs/$(d.statusUpdateId)).data.updatedAt == request.time
+          && getAfter(/databases/$(database)/documents/issues/$(issueId)/privateStatusNotes/$(d.statusUpdateId)).data.createdAt == request.time
+          && getAfter(/databases/$(database)/documents/adminLogs/$(d.statusUpdateId)).data.createdAt == request.time;
+      }
+
+      function linkedStatusUpdate(logId) {
+        let d = getAfter(/databases/$(database)/documents/issues/$(issueId)).data;
+        return d.statusUpdateId == logId && d.updatedAt == request.time;
+      }
+      allow create: if activeUser()
+        && request.auth.token.get('admin', false) == false
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'citizen'
+        && issueId.matches('[0-9a-f-]{36}')
+        && validNewIssue(request.resource.data);
+
+      function validNewIssue(d) {
+        return d.keys().hasOnly(['userId', 'authorityId', 'categoryId',
+            'categoryName', 'authorityName', 'title', 'description', 'address',
+            'location', 'status', 'moderationStatus', 'aiAssisted',
+            'voteCount', 'commentCount', 'createdAt', 'updatedAt'])
+          && d.userId == request.auth.uid
+          && d.status == 'pending' && d.moderationStatus == 'pending_review'
+          && d.voteCount == 0 && d.commentCount == 0
+          && d.createdAt == request.time && d.updatedAt == request.time
+          && d.aiAssisted is bool && (d.location == null || d.location is latlng)
+          && d.title is string && d.title.size() > 0 && d.title.size() <= 120
+          && d.description is string && d.description.size() > 0 && d.description.size() <= 5000
+          && d.address is string && d.address.size() > 0 && d.address.size() <= 500
+          && d.categoryId is string && d.categoryId.matches('[A-Za-z0-9_-]{1,128}')
+          && d.authorityId is string && d.authorityId.matches('[A-Za-z0-9_-]{1,128}')
+          && get(/databases/$(database)/documents/categories/$(d.categoryId)).data.isActive == true
+          && get(/databases/$(database)/documents/categories/$(d.categoryId)).data.categoryName == d.categoryName
+          && get(/databases/$(database)/documents/publicAuthorities/$(d.authorityId)).data.isActive == true
+          && get(/databases/$(database)/documents/publicAuthorities/$(d.authorityId)).data.authorityName == d.authorityName;
+      }
 
       match /statusLogs/{logId} {
         allow read: if canReadIssue(get(/databases/$(database)/documents/issues/$(issueId)).data);
+        allow create: if admin() && linkedStatusUpdate(logId)
+          && request.resource.data.keys().hasOnly(['previousStatus', 'newStatus', 'remarks', 'updatedAt'])
+          && request.resource.data.previousStatus == get(/databases/$(database)/documents/issues/$(issueId)).data.status
+          && request.resource.data.newStatus == getAfter(/databases/$(database)/documents/issues/$(issueId)).data.status
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.remarks is string && request.resource.data.remarks.size() <= 2000;
       }
 
       match /privateStatusNotes/{logId} {
         allow read: if admin();
+        allow create: if admin() && linkedStatusUpdate(logId)
+          && request.resource.data.keys().hasOnly(['updatedBy', 'internalNote', 'createdAt'])
+          && request.resource.data.updatedBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && (request.resource.data.internalNote == null
+            || (request.resource.data.internalNote is string && request.resource.data.internalNote.size() <= 5000));
       }
 
       match /emailLogs/{attemptId} {
@@ -61,6 +143,17 @@ service cloud.firestore {
       match /votes/{uid} {
         allow get: if activeUser() && request.auth.uid == uid
           && canReadIssue(get(/databases/$(database)/documents/issues/$(issueId)).data);
+        allow create: if ownValidVoteChange()
+          && request.resource.data.keys().hasOnly(['userId', 'createdAt'])
+          && request.resource.data.userId == uid
+          && request.resource.data.createdAt == request.time;
+        allow delete: if ownValidVoteChange();
+
+        function ownValidVoteChange() {
+          let report = /databases/$(database)/documents/issues/$(issueId);
+          return request.auth != null && request.auth.uid == uid
+            && validVoteChange(get(report).data, getAfter(report).data);
+        }
       }
 
       match /attachments/{attachmentId} {
@@ -82,6 +175,34 @@ service cloud.firestore {
 
     match /adminLogs/{logId} {
       allow read: if admin();
+      allow create: if admin() && validStatusAudit(request.resource.data);
+      allow create: if admin() && validApprovalAudit(request.resource.data);
+
+      function validApprovalAudit(d) {
+        let report = /databases/$(database)/documents/issues/$(d.targetId);
+        return d.keys().hasOnly(['adminId', 'actionType', 'targetType', 'targetId',
+            'previousStatus', 'newStatus', 'reason', 'createdAt'])
+          && d.adminId == request.auth.uid && d.actionType == 'moderate_issue'
+          && d.targetType == 'issue' && d.previousStatus == 'pending_review'
+          && d.newStatus == 'approved' && d.reason == '' && d.createdAt == request.time
+          && get(report).data.moderationStatus == d.previousStatus
+          && getAfter(report).data.moderationStatus == d.newStatus
+          && getAfter(report).data.moderationLogId == logId
+          && getAfter(report).data.updatedAt == request.time;
+      }
+
+      function validStatusAudit(d) {
+        let issue = /databases/$(database)/documents/issues/$(d.targetId);
+        return d.keys().hasOnly(['adminId', 'actionType', 'targetType', 'targetId',
+            'statusUpdateId', 'previousStatus', 'newStatus', 'createdAt'])
+          && d.adminId == request.auth.uid && d.actionType == 'update_issue_status'
+          && d.targetType == 'issue' && d.statusUpdateId == logId
+          && d.createdAt == request.time
+          && get(issue).data.status == d.previousStatus
+          && getAfter(issue).data.status == d.newStatus
+          && getAfter(issue).data.statusUpdateId == logId
+          && getAfter(issue).data.updatedAt == request.time;
+      }
     }
   }
 }

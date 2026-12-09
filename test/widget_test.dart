@@ -14,16 +14,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Broken streetlight near Tamarind Square'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('New status'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Verified').last);
+    await tester.tap(find.text('Verified'));
     await tester.pumpAndSettle();
     final update = find.text('Update Status');
-    await tester.dragUntilVisible(
-      update.hitTestable(),
-      find.byType(ListView),
-      const Offset(0, -180),
-    );
     await tester.tap(update);
     await tester.pumpAndSettle();
     await tester.tap(find.text('All'));
@@ -110,8 +103,10 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Status Timeline'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('Current stage'), 100);
-    expect(find.text('Current stage'), findsOneWidget);
+    final resolvedStage = find.text('Resolved').last;
+    await tester.scrollUntilVisible(resolvedStage, 100);
+    expect(find.text('Submitted'), findsOneWidget);
+    expect(resolvedStage, findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.text('My Issues'), findsOneWidget);

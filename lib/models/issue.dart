@@ -22,6 +22,7 @@ class Issue {
     this.council,
     this.pin,
     this.id,
+    this.createdAt,
     this.aiAssisted = false,
     this.attachments = const [],
     this.status = IssueStatus.pending,
@@ -31,6 +32,7 @@ class Issue {
 
   final String title;
   final String? id;
+  final DateTime? createdAt;
   final bool aiAssisted;
   final List<XFile> attachments;
   final String area;

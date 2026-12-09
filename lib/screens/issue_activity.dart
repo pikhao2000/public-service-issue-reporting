@@ -14,10 +14,6 @@ class _IssueActivityState extends State<IssueActivity> {
   late final _report = FirebaseFirestore.instance
       .collection('issues')
       .doc(widget.issueId);
-  late final _history = _report
-      .collection('statusLogs')
-      .orderBy('updatedAt')
-      .snapshots();
   late final _comments = _report
       .collection('comments')
       .where('moderationStatus', whereIn: ['visible', 'approved'])
@@ -64,37 +60,6 @@ class _IssueActivityState extends State<IssueActivity> {
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      StreamBuilder(
-        stream: _history,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            return const Text('Could not load status history.');
-          }
-          if (!snapshot.hasData) return const LinearProgressIndicator();
-          return Column(
-            children: [
-              for (final doc in snapshot.data!.docs)
-                ListTile(
-                  title: Text(
-                    (doc.data()['newStatus'] as String).replaceAll('_', ' '),
-                  ),
-                  subtitle: Text(
-                    [
-                      if (doc.data()['updatedAt'] case final Timestamp time)
-                        MaterialLocalizations.of(
-                          context,
-                        ).formatMediumDate(time.toDate().toLocal()),
-                      if (doc.data()['remarks'] case final String remarks
-                          when remarks.isNotEmpty)
-                        remarks,
-                    ].join('\n'),
-                  ),
-                ),
-            ],
-          );
-        },
-      ),
-      Text('Comments', style: Theme.of(context).textTheme.titleMedium),
       StreamBuilder(
         stream: _comments,
         builder: (context, snapshot) {
