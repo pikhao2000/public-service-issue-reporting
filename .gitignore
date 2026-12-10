@@ -53,3 +53,24 @@ app.*.map.json
 /functions/.env.local
 /.firebase/
 *-debug.log
+
+# Android local configuration
+/android/local.properties
+/android/key.properties
+
+# Google Maps API secrets
+/android/secrets.properties
+/secrets.properties
+
+# Android signing keys
+*.jks
+*.keystore
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Firebase Admin private credentials
+*firebase-adminsdk*.json
+*serviceAccountKey*.json
