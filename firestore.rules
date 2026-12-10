@@ -7,7 +7,7 @@ service cloud.firestore {
     }
 
     function admin() {
-      return activeUser() && request.auth.token.get('admin', false) == true
+      return activeUser() && request.auth.token.admin == true
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
 
@@ -46,7 +46,9 @@ service cloud.firestore {
     match /issues/{issueId} {
       allow read: if canReadIssue(resource.data);
       allow update: if admin() && validStatusUpdate();
+
       allow update: if admin() && validFeedApproval();
+
       allow update: if validVoteChange(resource.data, request.resource.data);
 
       function validVoteChange(before, after) {
@@ -75,14 +77,33 @@ service cloud.firestore {
         let d = request.resource.data;
         let before = resource.data.status;
         let after = d.status;
-        return d.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'statusUpdateId'])
+        return d.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt', 'statusUpdateId',
+            'moderationStatus', 'moderationLogId'])
           && d.updatedAt == request.time && d.statusUpdateId is string
           && ((before == 'pending' && after in ['verified', 'rejected'])
             || (before == 'verified' && after in ['in_progress', 'rejected'])
             || (before == 'in_progress' && after in ['resolved', 'rejected']))
           && getAfter(/databases/$(database)/documents/issues/$(issueId)/statusLogs/$(d.statusUpdateId)).data.updatedAt == request.time
           && getAfter(/databases/$(database)/documents/issues/$(issueId)/privateStatusNotes/$(d.statusUpdateId)).data.createdAt == request.time
-          && getAfter(/databases/$(database)/documents/adminLogs/$(d.statusUpdateId)).data.createdAt == request.time;
+          && getAfter(/databases/$(database)/documents/adminLogs/$(d.statusUpdateId)).data.createdAt == request.time
+          && validLinkedVisibility(d);
+      }
+
+      function validLinkedVisibility(d) {
+        let before = resource.data.get('moderationStatus', null);
+        return d.status == 'verified' && before == 'pending_review'
+          ? d.moderationStatus == 'approved' && hasVisibilityAudit(d, before)
+          : d.status == 'rejected' && before in ['pending_review', 'approved', 'visible']
+            ? d.moderationStatus == 'removed' && hasVisibilityAudit(d, before)
+            : !d.diff(resource.data).affectedKeys().hasAny(['moderationStatus', 'moderationLogId']);
+      }
+
+      function hasVisibilityAudit(d, before) {
+        let audit = getAfter(/databases/$(database)/documents/adminLogs/$(d.moderationLogId)).data;
+        return d.moderationLogId is string && audit.createdAt == request.time
+          && audit.actionType == 'moderate_issue' && audit.adminId == request.auth.uid
+          && audit.targetId == issueId && audit.previousStatus == before
+          && audit.newStatus == d.moderationStatus;
       }
 
       function linkedStatusUpdate(logId) {
@@ -115,6 +136,8 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/publicAuthorities/$(d.authorityId)).data.isActive == true
           && get(/databases/$(database)/documents/publicAuthorities/$(d.authorityId)).data.authorityName == d.authorityName;
       }
+
+
 
       match /statusLogs/{logId} {
         allow read: if canReadIssue(get(/databases/$(database)/documents/issues/$(issueId)).data);
@@ -169,14 +192,28 @@ service cloud.firestore {
       }
     }
 
-    match /{path=**}/emailLogs/{attemptId} {
-      allow list: if admin();
-    }
-
     match /adminLogs/{logId} {
       allow read: if admin();
       allow create: if admin() && validStatusAudit(request.resource.data);
+
       allow create: if admin() && validApprovalAudit(request.resource.data);
+      allow create: if admin() && validStatusWithdrawalAudit(request.resource.data);
+
+      function validStatusWithdrawalAudit(d) {
+        let issue = /databases/$(database)/documents/issues/$(d.targetId);
+        let before = get(issue).data;
+        let after = getAfter(issue).data;
+        return d.keys().hasOnly(['adminId', 'actionType', 'targetType', 'targetId',
+            'previousStatus', 'newStatus', 'reason', 'createdAt'])
+          && d.adminId == request.auth.uid && d.actionType == 'moderate_issue'
+          && d.targetType == 'issue' && d.createdAt == request.time
+          && d.reason == 'Issue rejected' && d.newStatus == 'removed'
+          && before.status in ['pending', 'verified', 'in_progress'] && after.status == 'rejected'
+          && before.moderationStatus == d.previousStatus
+          && d.previousStatus in ['pending_review', 'approved', 'visible']
+          && after.moderationStatus == 'removed' && after.moderationLogId == logId
+          && after.updatedAt == request.time;
+      }
 
       function validApprovalAudit(d) {
         let report = /databases/$(database)/documents/issues/$(d.targetId);

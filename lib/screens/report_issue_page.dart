@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:geocoding/geocoding.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../models/issue.dart';
@@ -31,6 +32,60 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
   LatLng? _pin;
   final _notes = TextEditingController();
   final _address = TextEditingController();
+  int _addressLookup = 0;
+  int _addressEdits = 0;
+  bool _lookingUpAddress = false;
+  String? _addressFeedback;
+
+  Future<void> _addressForPin(LatLng pin) async {
+    final lookup = ++_addressLookup;
+    final edits = _addressEdits;
+    setState(() {
+      if (_pin != pin) _address.clear();
+      _pin = pin;
+      _lookingUpAddress = true;
+      _addressFeedback = null;
+    });
+
+    var address = '';
+    try {
+      final results = await placemarkFromCoordinates(
+        pin.latitude,
+        pin.longitude,
+      ).timeout(const Duration(seconds: 8));
+      for (final place in results) {
+        final parts = <String, String>{};
+        for (final component in [
+          place.street,
+          place.locality,
+          place.administrativeArea,
+          place.postalCode,
+        ]) {
+          final part = component?.trim();
+          if (part != null && part.isNotEmpty) {
+            parts.putIfAbsent(part.toLowerCase(), () => part);
+          }
+        }
+        address = parts.values.join(', ');
+        if (address.isNotEmpty && address.length <= 500) break;
+        address = '';
+      }
+    } on Exception {
+      // The confirmed pin stays usable when native geocoding fails.
+    }
+
+    if (!mounted || lookup != _addressLookup) return;
+    setState(() {
+      _lookingUpAddress = false;
+      if (edits != _addressEdits) return;
+      if (address.isEmpty) {
+        _addressFeedback = 'Address unavailable. Enter it manually.';
+      } else {
+        _address.text = address;
+        _addressFeedback = 'Address retrieved automatically';
+      }
+    });
+  }
   bool _drafting = false;
   bool _aiAssisted = false;
   final _media = <XFile>[];
@@ -228,9 +283,11 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
     ValueChanged<String> save, {
     int lines = 1,
     TextEditingController? controller,
+    ValueChanged<String>? onChanged,
   }) {
     return TextFormField(
       controller: controller,
+      onChanged: onChanged,
       enabled: !_saving && !_drafting,
       decoration: InputDecoration(
         labelText: label,
@@ -414,7 +471,23 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
                   'Enter the issue location.',
                   (value) => _location = value,
                   controller: _address,
+                  onChanged: (_) => setState(() {
+                    _addressEdits++;
+                    _addressFeedback = null;
+                  }),
                 ),
+                if (_lookingUpAddress)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 8),
+                    child: LinearProgressIndicator(
+                      semanticsLabel: 'Looking up address',
+                    ),
+                  ),
+                if (_addressFeedback case final feedback?)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(feedback),
+                  ),
                 if (widget.onSubmit != null)
                   TextButton.icon(
                     onPressed: _drafting || _saving ? null : _generateDraft,
@@ -437,7 +510,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
                         ),
                       );
                       if (mounted && point != null) {
-                        setState(() => _pin = point);
+                        await _addressForPin(point);
                       }
                     },
                   ),

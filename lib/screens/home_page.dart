@@ -169,6 +169,11 @@ class _HomePageState extends State<HomePage> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final issues = reports.where((issue) {
+      if (widget.backend != null &&
+          (issue.status == IssueStatus.pending ||
+              issue.status == IssueStatus.rejected)) {
+        return false;
+      }
       final keywords = '${issue.title} ${issue.area} ${issue.category}';
       return keywords.toLowerCase().contains(_query) &&
           (_categoryFilter == null || issue.category == _categoryFilter) &&

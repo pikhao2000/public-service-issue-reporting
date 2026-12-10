@@ -316,6 +316,7 @@ class FirebaseBackend {
       if (error.code != 'not-found') rethrow;
       final report = _db.collection('issues').doc(issue.id);
       final log = report.collection('statusLogs').doc();
+      final moderationLog = _db.collection('adminLogs').doc();
       await _db.runTransaction((transaction) async {
         final current = await transaction.get(report);
         if (current.data()?['status'] != issue.status) {
@@ -326,11 +327,34 @@ class FirebaseBackend {
         }
         final uid = auth.currentUser!.uid;
         final time = FieldValue.serverTimestamp();
+        final previousVisibility = current.data()?['moderationStatus'];
+        final visibility = switch ((status, previousVisibility)) {
+          ('verified', 'pending_review') => 'approved',
+          ('rejected', 'pending_review' || 'approved' || 'visible') =>
+            'removed',
+          _ => null,
+        };
         transaction.update(report, {
           'status': status,
           'updatedAt': time,
           'statusUpdateId': log.id,
+          if (visibility != null) ...{
+            'moderationStatus': visibility,
+            'moderationLogId': moderationLog.id,
+          },
         });
+        if (visibility != null) {
+          transaction.set(moderationLog, {
+            'adminId': uid,
+            'actionType': 'moderate_issue',
+            'targetType': 'issue',
+            'targetId': issue.id,
+            'previousStatus': previousVisibility,
+            'newStatus': visibility,
+            'reason': status == 'rejected' ? 'Issue rejected' : '',
+            'createdAt': time,
+          });
+        }
         transaction.set(log, {
           'previousStatus': issue.status,
           'newStatus': status,
@@ -362,6 +386,7 @@ class AdminIssue {
     this.moderationStatus,
     this.category,
     this.createdAt,
+    this.location,
     required this.id,
     required this.title,
     required this.description,
@@ -374,7 +399,19 @@ class AdminIssue {
     QueryDocumentSnapshot<Map<String, dynamic>> document,
   ) {
     final data = document.data();
+    final point = data['location'];
+    final location =
+        point is GeoPoint &&
+            point.latitude.isFinite &&
+            point.longitude.isFinite &&
+            point.latitude >= -90 &&
+            point.latitude <= 90 &&
+            point.longitude >= -180 &&
+            point.longitude <= 180
+        ? point
+        : null;
     return AdminIssue(
+      location: location,
       moderationStatus: data['moderationStatus'] as String?,
       id: document.id,
       title: data['title'] as String,
@@ -391,6 +428,7 @@ class AdminIssue {
   final String? moderationStatus;
   final String? category;
   final DateTime? createdAt;
+  final GeoPoint? location;
   final String title;
   final String description;
   final String address;

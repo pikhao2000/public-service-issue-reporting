@@ -224,6 +224,7 @@ exports.updateIssueStatus = onCall(async (request) => {
   const internalNote = data.internalNote == null
     ? null : requiredText(data.internalNote, "internal note", 5000);
   const update = issue.collection("statusLogs").doc();
+  const moderationLog = db.collection("adminLogs").doc();
 
   await db.runTransaction(async (transaction) => {
     const [profile, existing] = await transaction.getAll(
@@ -240,7 +241,31 @@ exports.updateIssueStatus = onCall(async (request) => {
     }
 
     const timestamp = FieldValue.serverTimestamp();
-    transaction.update(issue, { status, updatedAt: timestamp });
+    const previousVisibility = existing.get("moderationStatus");
+    let visibility;
+    if (status === "verified" && previousVisibility === "pending_review") {
+      visibility = "approved";
+    } else if (status === "rejected" &&
+        ["pending_review", "approved", "visible"].includes(previousVisibility)) {
+      visibility = "removed";
+    }
+    transaction.update(issue, {
+      status,
+      updatedAt: timestamp,
+      ...(visibility && { moderationStatus: visibility, moderationLogId: moderationLog.id }),
+    });
+    if (visibility) {
+      transaction.create(moderationLog, {
+        adminId: uid,
+        actionType: "moderate_issue",
+        targetType: "issue",
+        targetId: issue.id,
+        previousStatus: previousVisibility,
+        newStatus: visibility,
+        reason: status === "rejected" ? "Issue rejected" : "",
+        createdAt: timestamp,
+      });
+    }
     transaction.create(update, {
       previousStatus,
       newStatus: status,

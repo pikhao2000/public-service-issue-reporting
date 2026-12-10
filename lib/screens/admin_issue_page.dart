@@ -1,8 +1,10 @@
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../services/firebase_backend.dart';
 import 'admin_issue_activity.dart';
+import 'location_picker.dart';
 
 class AdminIssuePage extends StatefulWidget {
   const AdminIssuePage({
@@ -107,6 +109,27 @@ class _AdminIssuePageState extends State<AdminIssuePage> {
                   child: Column(
                     children: [
                       _summaryRow('Location', issue.address),
+                      if (LocationPicker.available && issue.location != null)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton.icon(
+                            icon: const Icon(Icons.map_outlined),
+                            label: const Text('View on map'),
+                            onPressed: () {
+                              final point = issue.location!;
+                              Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                  builder: (_) => LocationPicker.readOnly(
+                                    location: LatLng(
+                                      point.latitude,
+                                      point.longitude,
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
                       const Divider(height: 1),
                       _summaryRow('Category', issue.category ?? 'Unavailable'),
                       const Divider(height: 1),
