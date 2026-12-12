@@ -29,6 +29,26 @@ service cloud.firestore {
         && request.resource.data.accountStatus == 'active'
         && request.resource.data.createdAt == request.time;
       allow list: if admin();
+      allow update: if request.auth != null && request.auth.uid == uid
+        && request.auth.token.get('admin', false) == false
+        && resource.data.role == 'citizen' && resource.data.accountStatus == 'active'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'phoneNumber', 'state', 'cityOrDistrict'])
+        && validProfileText(request.resource.data.displayName)
+        && (!('phoneNumber' in request.resource.data)
+          || (request.resource.data.phoneNumber is string
+            && request.resource.data.phoneNumber.matches('[+]60(11[0-9]{8}|1[02346789][0-9]{7})')))
+        && (!('state' in request.resource.data) || request.resource.data.state in [
+          'Johor', 'Kedah', 'Kelantan', 'Melaka', 'Negeri Sembilan', 'Pahang',
+          'Penang', 'Perak', 'Perlis', 'Sabah', 'Sarawak', 'Selangor', 'Terengganu',
+          'Kuala Lumpur', 'Labuan', 'Putrajaya'])
+        && (!('cityOrDistrict' in request.resource.data)
+          || validProfileText(request.resource.data.cityOrDistrict));
+
+      function validProfileText(value) {
+        return value is string && value.matches('(?s).{1,100}')
+          && value.matches('(?s)[^\\s\\p{Z}\\x{000B}\\x{0085}\\x{FEFF}](.*[^\\s\\p{Z}\\x{000B}\\x{0085}\\x{FEFF}])?');
+      }
     }
 
     match /publicAuthorities/{id} {

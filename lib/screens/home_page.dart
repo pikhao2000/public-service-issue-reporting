@@ -6,6 +6,7 @@ import '../services/firebase_backend.dart';
 import '../models/issue.dart';
 import 'issue_details_page.dart';
 import 'my_issues_page.dart';
+import 'profile_page.dart';
 import 'report_issue_page.dart';
 
 class HomePage extends StatefulWidget {
@@ -132,13 +133,25 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  void _showPreviewMessage(String screen) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(content: Text('$screen is coming in a later screen.')),
-      );
-  }
+  bool _showProfile = false;
+  bool _profileOpened = false;
+
+  AppBar _tabAppBar(AppBar home) => _showProfile
+      ? AppBar(title: const Text('My Profile'), centerTitle: true)
+      : home;
+
+  Widget _tabBody(Widget home) => IndexedStack(
+    index: _showProfile ? 1 : 0,
+    children: [
+      home,
+      if (_profileOpened)
+        ProfilePage(
+          backend: widget.backend,
+          onMyIssues: _openMyIssues,
+          onSignOut: widget.onSignOut,
+        ),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -183,7 +196,7 @@ class _HomePageState extends State<HomePage> {
 
     return Scaffold(
       backgroundColor: const Color(0xFFF1F2F7),
-      appBar: AppBar(
+      appBar: _tabAppBar(AppBar(
         backgroundColor: const Color(0xFFF1F2F7),
         surfaceTintColor: Colors.transparent,
         automaticallyImplyLeading: false,
@@ -242,8 +255,8 @@ class _HomePageState extends State<HomePage> {
             }),
           ),
         ],
-      ),
-      body: Center(
+      )),
+      body: _tabBody(Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 600),
           child: ListView(
@@ -410,13 +423,16 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
         ),
-      ),
+      )),
       bottomNavigationBar: NavigationBar(
-        selectedIndex: 0,
+        selectedIndex: _showProfile ? 3 : 0,
         height: 64,
         backgroundColor: const Color(0xFFF1F2F7),
         onDestinationSelected: (index) {
-          if (index == 0) return;
+          if (index == 0) {
+            if (_showProfile) setState(() => _showProfile = false);
+            return;
+          }
           if (index == 1) {
             _reportIssue();
             return;
@@ -425,34 +441,12 @@ class _HomePageState extends State<HomePage> {
             _openMyIssues();
             return;
           }
-          final signOut = widget.onSignOut;
-          if (signOut == null) {
-            _showPreviewMessage('Profile');
-            return;
+          if (!_showProfile) {
+            setState(() {
+              _profileOpened = true;
+              _showProfile = true;
+            });
           }
-          showModalBottomSheet<void>(
-            context: context,
-            builder: (sheetContext) => SafeArea(
-              child: ListTile(
-                leading: const Icon(Icons.logout),
-                title: const Text('Sign out'),
-                onTap: () async {
-                  Navigator.of(sheetContext).pop();
-                  try {
-                    await signOut();
-                  } catch (_) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Sign out failed. Try again.'),
-                        ),
-                      );
-                    }
-                  }
-                },
-              ),
-            ),
-          );
         },
         destinations: const [
           NavigationDestination(
