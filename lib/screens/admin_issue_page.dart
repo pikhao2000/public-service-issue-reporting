@@ -4,6 +4,7 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../services/firebase_backend.dart';
 import 'admin_issue_activity.dart';
+import 'issue_details_page.dart';
 import 'location_picker.dart';
 
 class AdminIssuePage extends StatefulWidget {
@@ -80,7 +81,8 @@ class _AdminIssuePageState extends State<AdminIssuePage> {
     final date = issue.createdAt;
     final statuses = {
       'pending',
-      if (issue.status == 'verified' || options.contains('verified')) 'verified',
+      if (issue.status == 'verified' || options.contains('verified'))
+        'verified',
       'in_progress',
       'resolved',
       'rejected',
@@ -193,6 +195,17 @@ class _AdminIssuePageState extends State<AdminIssuePage> {
                 ),
               if (options.isEmpty)
                 const Text('This report has reached its final status.'),
+              if (widget.live) ...[
+                const SizedBox(height: 18),
+                Text(
+                  'Attached Evidence',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                IssueAttachments(issueId: issue.id, showCount: true),
+              ],
               if (widget.live)
                 ExpansionTile(
                   tilePadding: EdgeInsets.zero,

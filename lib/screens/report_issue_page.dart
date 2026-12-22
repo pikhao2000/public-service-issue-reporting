@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:geocoding/geocoding.dart';
@@ -30,6 +34,8 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
   String _description = '';
   String _location = '';
   LatLng? _pin;
+  final _titleInput = TextEditingController();
+  final _categoryField = GlobalKey<FormFieldState<String>>();
   final _notes = TextEditingController();
   final _address = TextEditingController();
   int _addressLookup = 0;
@@ -86,9 +92,20 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
       }
     });
   }
+
   bool _drafting = false;
   bool _aiAssisted = false;
+  static const _maxAttachments = 5;
+  static const _attachmentLimitMessage =
+      'Maximum of 5 attachments per report.\n'
+      'Remove an existing attachment to add another.';
   final _media = <XFile>[];
+
+  void _showAttachmentLimit() {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text(_attachmentLimitMessage)));
+  }
 
   Map<String, String>? _categories;
   Map<String, String>? _councils;
@@ -124,6 +141,10 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
   }
 
   Future<void> _pick(ImageSource source, {bool video = false}) async {
+    if (_media.length >= _maxAttachments) {
+      _showAttachmentLimit();
+      return;
+    }
     try {
       final picker = ImagePicker();
       final file = video
@@ -139,7 +160,12 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
           'Choose a JPEG, PNG, WebP or MP4 under 20 MB.',
         );
       }
-      if (mounted) setState(() => _media.add(file));
+      if (!mounted || _saving) return;
+      if (_media.length >= _maxAttachments) {
+        _showAttachmentLimit();
+        return;
+      }
+      setState(() => _media.add(file));
     } catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -151,66 +177,230 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
 
   @override
   void dispose() {
+    _titleInput.dispose();
     _notes.dispose();
     _address.dispose();
     super.dispose();
   }
 
   Future<void> _generateDraft() async {
-    if (_notes.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Enter incident notes in Description first.'),
-        ),
-      );
-      return;
-    }
+    if (_drafting || _saving) return;
     setState(() => _drafting = true);
     try {
-      final result = await FirebaseFunctions.instance
-          .httpsCallable('draftIssueDescription')
-          .call({'notes': _notes.text.trim(), 'address': _address.text.trim()});
-      if (!mounted) return;
-      final draft = result.data['description'] as String;
-      final accepted = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Review AI suggestion'),
-          content: SingleChildScrollView(child: Text(draft)),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Keep my notes'),
+      while (mounted) {
+        final photo = await ImagePicker().pickImage(
+          source: ImageSource.camera,
+          maxWidth: 1000,
+          maxHeight: 1000,
+          imageQuality: 85,
+          requestFullMetadata: false,
+        );
+        if (!mounted || photo == null) return;
+        final bytes = await _encodeDraftPhoto(photo);
+        if (!mounted) return;
+        final send = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Send photo to Gemini?'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Image.memory(bytes, height: 200, fit: BoxFit.contain),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Do not send photos containing personal, sensitive or '
+                    'confidential information to the free AI service. Google '
+                    'may review the photo and use it to improve its services.',
+                  ),
+                ],
+              ),
             ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Use draft'),
-            ),
-          ],
-        ),
-      );
-      if (mounted && accepted == true) {
-        _notes.text = draft;
-        _aiAssisted = true;
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Could not generate a draft. Your notes are saved in the form.',
-            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Analyze photo'),
+              ),
+            ],
           ),
         );
+        if (!mounted || send != true) return;
+        final result = await FirebaseFunctions.instance
+            .httpsCallable(
+              'draftIssueFromImage',
+              options: HttpsCallableOptions(
+                timeout: const Duration(seconds: 50),
+              ),
+            )
+            .call<Map<String, dynamic>>({'image': base64Encode(bytes)});
+        if (!mounted) return;
+        final draft = result.data;
+        final detected = draft['issueDetected'] == true;
+        final categoryId = draft['categoryId'] as String;
+        final categoryName = _categories?[categoryId];
+        if (detected && categoryName == null) {
+          throw const FormatException(
+            'The suggested category is unavailable. Select a category manually.',
+          );
+        }
+        final review = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(
+              detected ? 'Review AI suggestion' : 'Photo needs clarification',
+            ),
+            content: SingleChildScrollView(
+              child: Text(
+                detected
+                    ? "${draft['title']}\n\n$categoryName\n\n${draft['description']}"
+                    : draft['clarificationMessage'] as String,
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(detected ? 'Discard' : 'Continue manually'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, 'retake'),
+                child: const Text('Retake'),
+              ),
+              if (detected)
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, 'apply'),
+                  child: const Text('Use Draft'),
+                ),
+            ],
+          ),
+        );
+        if (!mounted) return;
+        if (review == 'retake') continue;
+        if (review != 'apply') return;
+
+        final replace =
+            _titleInput.text.trim().isNotEmpty ||
+            _notes.text.trim().isNotEmpty ||
+            _categoryField.currentState?.value != null;
+        final canAttach = _media.length < _maxAttachments;
+        final attach = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(
+              replace
+                  ? 'Replace existing entries?'
+                  : canAttach
+                  ? 'Attach this photo?'
+                  : 'Apply this draft?',
+            ),
+            content: Text(
+              !canAttach
+                  ? replace
+                        ? 'Applying this draft replaces the existing title, '
+                              'category and description.\n\n$_attachmentLimitMessage'
+                        : _attachmentLimitMessage
+                  : replace
+                  ? 'Applying this draft replaces the existing title, category '
+                        'and description. You can also attach the photo.'
+                  : 'You can remove the photo before submitting your report.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Use draft only'),
+              ),
+              if (canAttach)
+                FilledButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Use draft and attach'),
+                ),
+            ],
+          ),
+        );
+        if (!mounted || attach == null) return;
+        setState(() {
+          _titleInput.text = draft['title'] as String;
+          _categoryField.currentState!.didChange(categoryId);
+          _notes.text = draft['description'] as String;
+          _aiAssisted = true;
+          if (attach && _media.length < _maxAttachments) {
+            _media.add(
+              XFile.fromData(
+                bytes,
+                name: 'report-photo.png',
+                path: 'report-photo.png',
+                mimeType: 'image/png',
+              ),
+            );
+          }
+        });
+        return;
+      }
+    } catch (error) {
+      if (mounted) {
+        final message = switch (error) {
+          FormatException(:final message) => message,
+          FirebaseFunctionsException(code: 'resource-exhausted') =>
+            'Photo drafting is limited. Try later or continue manually.',
+          _ =>
+            'Could not generate a photo draft. Continue manually or retake the photo.',
+        };
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
       }
     } finally {
       if (mounted) setState(() => _drafting = false);
     }
   }
 
+  Future<Uint8List> _encodeDraftPhoto(XFile photo) async {
+    const maxBytes = 2 * 1024 * 1024;
+    if (await photo.length() > maxBytes) {
+      throw const FormatException(
+        'The photo exceeds 2 MiB. Retake it or continue manually.',
+      );
+    }
+    // Encoding only decoded pixels removes source metadata from the upload.
+    final codec = await ui.instantiateImageCodec(
+      await photo.readAsBytes(),
+      targetWidth: 800,
+      allowUpscaling: false,
+    );
+    try {
+      final frame = await codec.getNextFrame();
+      try {
+        final data = await frame.image.toByteData(
+          format: ui.ImageByteFormat.png,
+        );
+        if (data == null || data.lengthInBytes > maxBytes) {
+          throw const FormatException(
+            'The photo exceeds 2 MiB. Retake it or continue manually.',
+          );
+        }
+        return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      } finally {
+        frame.image.dispose();
+      }
+    } finally {
+      codec.dispose();
+    }
+  }
+
   bool _saving = false;
   Future<void> _submit() async {
     if (_saving) return;
+    if (_media.length > _maxAttachments) {
+      _showAttachmentLimit();
+      return;
+    }
     final form = _formKey.currentState!;
     if (!form.validate()) return;
 
@@ -308,9 +498,11 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
     String label,
     Map<String, String> options,
     String error,
-    ValueChanged<String> save,
-  ) {
+    ValueChanged<String> save, {
+    GlobalKey<FormFieldState<String>>? fieldKey,
+  }) {
     return DropdownButtonFormField<String>(
+      key: fieldKey,
       decoration: InputDecoration(labelText: label),
       isExpanded: true,
       items: [
@@ -381,6 +573,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
                   'E.g. Broken streetlight',
                   'Enter an issue title.',
                   (value) => _title = value,
+                  controller: _titleInput,
                 ),
                 const SizedBox(height: 16),
                 _select(
@@ -401,6 +594,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
                             }),
                   'Select a category.',
                   (value) => _category = value,
+                  fieldKey: _categoryField,
                 ),
                 const SizedBox(height: 16),
                 _select(
@@ -493,6 +687,10 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
                     onPressed: _drafting || _saving ? null : _generateDraft,
                     icon: const Icon(Icons.auto_awesome),
                     label: Text(_drafting ? 'Drafting…' : 'Draft with Gemini'),
+                  ),
+                if (_drafting)
+                  const LinearProgressIndicator(
+                    semanticsLabel: 'Preparing AI photo draft',
                   ),
                 if (LocationPicker.available)
                   OutlinedButton.icon(

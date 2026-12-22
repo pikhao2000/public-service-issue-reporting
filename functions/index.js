@@ -1,5 +1,5 @@
 const { initializeApp } = require("firebase-admin/app");
-const { FieldValue, GeoPoint, getFirestore } = require("firebase-admin/firestore");
+const { FieldValue, getFirestore } = require("firebase-admin/firestore");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const { defineSecret, defineString } = require("firebase-functions/params");
 const geminiKey = defineSecret("GEMINI_API_KEY");
@@ -10,22 +10,6 @@ const geminiModel = defineString("GEMINI_MODEL", {
 
 initializeApp();
 const db = getFirestore();
-const { onObjectFinalized } = require("firebase-functions/v2/storage");
-
-exports.recordIssueAttachment = onObjectFinalized({retry: true}, async (event) => {
-  const file = event.data;
-  const match = /^issueMedia\/([^/]+)\/([^/]+)$/.exec(file.name || "");
-  if (!match) return;
-  const issue = db.collection("issues").doc(match[1]);
-  await issue.collection("attachments").doc(match[2]).set({
-    mediaType: file.contentType?.startsWith("video/") ? "video" : "image",
-    storagePath: file.name,
-    fileSize: Number(file.size),
-    uploadedAt: new Date(file.timeCreated),
-    displayName: file.metadata?.displayName || match[2],
-  });
-});
-
 exports.draftIssueDescription = onCall({secrets: [geminiKey], timeoutSeconds: 45}, async (request) => {
   const uid = requireAuth(request);
   const profile = await db.collection("users").doc(uid).get();
@@ -102,16 +86,6 @@ function documentId(value, field) {
   return value;
 }
 
-function readLocation(value) {
-  if (value == null) return null;
-  const { latitude, longitude } = value;
-  if (!Number.isFinite(latitude) || Math.abs(latitude) > 90
-      || !Number.isFinite(longitude) || Math.abs(longitude) > 180) {
-    throw new HttpsError("invalid-argument", "Enter a valid location.");
-  }
-  return new GeoPoint(latitude, longitude);
-}
-
 exports.ensureCitizenProfile = onCall(async (request) => {
   const uid = requireAuth(request);
   const profile = db.collection("users").doc(uid);
@@ -133,84 +107,6 @@ exports.ensureCitizenProfile = onCall(async (request) => {
   });
 
   return { uid };
-});
-
-exports.submitIssue = onCall(async (request) => {
-  const uid = requireAuth(request);
-  const data = request.data || {};
-  const requestId = requiredText(data.requestId, "submission ID", 36);
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
-    throw new HttpsError("invalid-argument", "Use a UUID v4 submission ID.");
-  }
-  const authorityId = documentId(data.authorityId, "authority");
-  const categoryId = documentId(data.categoryId, "category");
-  const title = requiredText(data.title, "title", 120);
-  const description = requiredText(data.description, "description", 5000);
-  const address = requiredText(data.address, "address", 500);
-  const location = readLocation(data.location);
-  const issue = db.collection("issues").doc(requestId.toLowerCase());
-
-  await db.runTransaction(async (transaction) => {
-    const [profile, existing] = await transaction.getAll(
-      db.collection("users").doc(uid), issue,
-    );
-    if (profile.get("role") !== "citizen" || profile.get("accountStatus") !== "active"
-        || request.auth.token.admin === true) {
-      throw new HttpsError("permission-denied", "An active citizen account is required.");
-    }
-    if (existing.exists) {
-      if (existing.get("userId") === uid) return;
-      throw new HttpsError("already-exists", "This submission ID is already in use.");
-    }
-
-    const [authority, category] = await transaction.getAll(
-      db.collection("authorities").doc(authorityId),
-      db.collection("categories").doc(categoryId),
-    );
-    const recipientEmail = authority.get("complaintEmail");
-    if (authority.get("isActive") !== true || typeof recipientEmail !== "string"
-        || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)
-        || category.get("isActive") !== true) {
-      throw new HttpsError("failed-precondition", "Choose an active authority and category.");
-    }
-
-    const timestamp = FieldValue.serverTimestamp();
-    transaction.create(issue, {
-      userId: uid,
-      authorityId,
-      categoryId,
-      categoryName: category.get("categoryName") || categoryId,
-      authorityName: authority.get("authorityName") || authorityId,
-      title,
-      description,
-      address,
-      normalizedAddress: normalizeAddress(address),
-      location,
-      status: "pending",
-      moderationStatus: "pending_review",
-      aiAssisted: data.aiAssisted === true,
-      voteCount: 0,
-      commentCount: 0,
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    });
-    transaction.create(issue.collection("statusLogs").doc("submission"), {
-      previousStatus: null,
-      newStatus: "pending",
-      updatedAt: timestamp,
-    });
-    transaction.create(issue.collection("emailLogs").doc("attempt-1"), {
-      recipientEmail,
-      deliveryStatus: "queued",
-      attemptNo: 1,
-      queuedAt: timestamp,
-      sentAt: null,
-      lastAttemptAt: null,
-      errorMessage: null,
-    });
-  });
-
-  return { issueId: issue.id };
 });
 
 exports.updateIssueStatus = onCall(async (request) => {
@@ -438,40 +334,6 @@ exports.moderateComment = onCall(async (request) => {
     });
   });
   return { commentId: comment.id, moderationStatus: status };
-});
-
-exports.saveAuthority = onCall(async (request) => {
-  const uid = requireAdmin(request);
-  const data = request.data || {};
-  const id = documentId(data.authorityId, "authority ID");
-  const authorityName = requiredText(data.authorityName, "authority name", 160);
-  const shortName = requiredText(data.shortName, "abbreviation", 32);
-  const state = requiredText(data.state, "state", 80);
-  const jurisdiction = requiredText(data.jurisdiction, "jurisdiction", 160);
-  const complaintEmail = requiredText(data.complaintEmail, "complaint email", 254);
-  const contactPhone = requiredText(data.contactPhone, "contact phone", 40);
-  if (typeof data.isActive !== "boolean" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(complaintEmail)) {
-    throw new HttpsError("invalid-argument", "Enter a valid complaint email and active status.");
-  }
-  const directory = { authorityName, shortName, state, jurisdiction, isActive: data.isActive };
-
-  await db.runTransaction(async (transaction) => {
-    checkAdminProfile(await transaction.get(db.collection("users").doc(uid)));
-    transaction.set(db.collection("authorities").doc(id), {
-      ...directory,
-      complaintEmail,
-      contactPhone,
-    });
-    transaction.set(db.collection("publicAuthorities").doc(id), directory);
-    transaction.create(db.collection("adminLogs").doc(), {
-      adminId: uid,
-      actionType: "save_authority",
-      targetType: "authority",
-      targetId: id,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-  });
-  return { authorityId: id };
 });
 
 exports.setCitizenAccountStatus = onCall(async (request) => {

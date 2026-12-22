@@ -50,6 +50,9 @@ app.*.map.json
 /android/app/release
 
 /functions/.secret.local
+/functions-ai/.secret.local
+/functions-submission/.secret.local
+/functions-authority/.secret.local
 /functions/.env.local
 /.firebase/
 *-debug.log

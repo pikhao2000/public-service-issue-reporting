@@ -13,7 +13,9 @@ service firebase.storage {
           || (profile().role == 'admin' && request.auth.token.get('admin',false)));
       allow create: if request.auth != null && profile().accountStatus == 'active'
         && issue().userId == request.auth.uid && issue().moderationStatus == 'pending_review'
+        && resource == null && attachmentId.matches('^[0-4]$')
         && request.resource.size > 0 && request.resource.size <= 20 * 1024 * 1024
+        // The declared MIME type does not validate the file contents.
         && request.resource.contentType.matches('(image/(jpeg|png|webp)|video/mp4)');
     }
   }
