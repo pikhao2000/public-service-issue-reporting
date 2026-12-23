@@ -1,3 +1,4 @@
+const { createHash } = require("node:crypto");
 const { initializeApp } = require("firebase-admin/app");
 const { FieldValue, getFirestore } = require("firebase-admin/firestore");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
@@ -60,6 +61,17 @@ function httpsUrl(value, field, optional = false) {
 const supportedStates = new Set([
   "perlis", "kedah", "penang", "perak", "selangor", "negeri-sembilan",
   "melaka", "johor", "pahang", "terengganu", "kelantan", "kuala-lumpur", "putrajaya",
+]);
+
+const approvedImportIds = new Set([
+  "mbpp", "jkr", "tnb", "jps", "iwk", "swcorp", "unifi", "cfm", "ranhill-saj",
+  "pbapp", "sada", "aksb", "satu", "paip", "lap", "samb", "mdkp", "kdebwm",
+]);
+const importServiceCategories = new Map([
+  ...["municipal_streetlight", "municipal_road", "public_facility", "jkr_road",
+    "electricity_supply", "tnb_streetlight", "river_flooding", "internet",
+    "telecom_consumer_complaint", "water_supply"].map((service) => [service, "infrastructure"]),
+  ...["waste", "local_drainage", "jps_drainage", "sewerage"].map((service) => [service, "sanitation"]),
 ]);
 
 function routingFields(input, email) {
@@ -127,6 +139,75 @@ function routingFields(input, email) {
   };
 }
 
+// Directory lists are unordered sets. Persist the reviewed order but compare normalized content.
+function canonicalDirectoryJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalDirectoryJson).sort().join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) =>
+      `${JSON.stringify(key)}:${canonicalDirectoryJson(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+async function importAuthority({uid, id, data, directory, routing, complaintEmail, contactPhone,
+  privateRef, publicRef}) {
+  if (!approvedImportIds.has(id) || directory.isActive !== false ||
+      (data.routingRequired !== undefined && data.routingRequired !== false) ||
+      routing?.publicRouting.emailEligible !== true) {
+    throw new HttpsError("invalid-argument", "Import an approved inactive authority with verified routing.");
+  }
+  const {publicRouting, privateRouting} = routing;
+  if (Object.entries(publicRouting.serviceCategoryIds).some(([service, category]) =>
+    importServiceCategories.get(service) !== category)) {
+    throw new HttpsError("invalid-argument", "Select approved service and category mappings.");
+  }
+  const evidence = data.routing.coverageEvidence;
+  if (!Array.isArray(evidence) || !evidence.length || evidence.length > 30) {
+    throw new HttpsError("invalid-argument", "Enter official coverage evidence.");
+  }
+  const coverageEvidence = [...new Set(evidence.map((url) => httpsUrl(url, "coverage evidence")))];
+  const privateImportRouting = {...privateRouting, coverageEvidence};
+  for (const field of ["hotline", "website", "complaintPortalUrl"]) {
+    if (data.routing[field] === null) privateImportRouting[field] = null;
+  }
+  const privateRecord = {...directory, complaintEmail, contactPhone, routing: privateImportRouting};
+  const publicRecord = {...directory, routing: publicRouting};
+  const normalizedPrivate = canonicalDirectoryJson(privateRecord);
+  const normalizedPublic = canonicalDirectoryJson(publicRecord);
+  const importDigest = createHash("sha256").update(canonicalDirectoryJson([privateRecord, publicRecord])).digest("hex");
+  const auditRef = db.collection("adminLogs").doc(`authority_import_v1_${id}`);
+  const auditFields = {actionType: "save_authority", targetType: "authority", targetId: id, importDigest};
+  const result = {authorityId: id, auditId: auditRef.id};
+
+  return db.runTransaction(async (transaction) => {
+    const [profile, existingPrivate, existingPublic, audit] = await transaction.getAll(
+      db.collection("users").doc(uid), privateRef, publicRef, auditRef);
+    checkAdminProfile(profile);
+    if (existingPrivate.exists !== existingPublic.exists) {
+      throw new HttpsError("failed-precondition", "The authority directory pair is incomplete. Manual review is required.");
+    }
+    if (audit.exists && (!existingPrivate.exists ||
+        Object.entries(auditFields).some(([key, value]) => audit.get(key) !== value) ||
+        typeof audit.get("adminId") !== "string" || !audit.get("createdAt"))) {
+      throw new HttpsError("already-exists", "The authority import audit conflicts with this request.");
+    }
+    if (existingPrivate.exists) {
+      if (audit.exists && canonicalDirectoryJson(existingPrivate.data()) === normalizedPrivate &&
+          canonicalDirectoryJson(existingPublic.data()) === normalizedPublic) return result;
+      throw new HttpsError("already-exists", "The authority ID is already in use or has changed since import.");
+    }
+    const categories = await transaction.getAll(...publicRouting.categoryIds.map((categoryId) =>
+      db.collection("categories").doc(categoryId)));
+    if (categories.some((category) => category.get("isActive") !== true)) {
+      throw new HttpsError("invalid-argument", "Select existing active categories.");
+    }
+    transaction.create(privateRef, privateRecord);
+    transaction.create(publicRef, publicRecord);
+    transaction.create(auditRef, {...auditFields, adminId: uid, createdAt: FieldValue.serverTimestamp()});
+    return result;
+  });
+}
+
 exports.saveAuthority = onCall({minInstances: 0, maxInstances: 1}, async (request) => {
   const uid = requireAdmin(request);
   const data = request.data || {};
@@ -144,6 +225,12 @@ exports.saveAuthority = onCall({minInstances: 0, maxInstances: 1}, async (reques
   const routing = data.routing === undefined ? null : routingFields(data.routing, complaintEmail);
   const privateRef = db.collection("authorities").doc(id);
   const publicRef = db.collection("publicAuthorities").doc(id);
+  if (data.operation === "import") {
+    return importAuthority({uid, id, data, directory, routing, complaintEmail, contactPhone, privateRef, publicRef});
+  }
+  if (data.operation !== undefined) {
+    throw new HttpsError("invalid-argument", "Unknown authority save operation.");
+  }
 
   await db.runTransaction(async (transaction) => {
     checkAdminProfile(await transaction.get(db.collection("users").doc(uid)));

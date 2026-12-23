@@ -1,14 +1,19 @@
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
 const { createRequire } = require("node:module");
+const { readFileSync } = require("node:fs");
 const path = require("node:path");
 
-const project = "demo-fyp-routing";
-const authHost = "127.0.0.1:9099";
-const dbHost = "127.0.0.1:8085";
+const project = process.env.FYP_AUTHORITY_TEST_PROJECT || "demo-fyp-routing";
+assert.match(project, /^demo-/);
+const authHost = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+const dbHost = process.env.FIRESTORE_EMULATOR_HOST;
+const functionsHost = process.env.FYP_AUTHORITY_TEST_FUNCTIONS_HOST || "127.0.0.1:5001";
+for (const host of [authHost, dbHost, functionsHost]) assert.match(host, /^127\.0\.0\.1:\d+$/);
 assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, authHost);
 assert.equal(process.env.FIRESTORE_EMULATOR_HOST, dbHost);
-const localRequire = createRequire(path.join(process.env.FYP_ROUTING_EMULATOR_WORKSPACE, "functions", "package.json"));
+const localRequire = createRequire(path.join(process.env.FYP_ROUTING_EMULATOR_WORKSPACE,
+  process.env.FYP_AUTHORITY_TEST_PACKAGE || "functions", "package.json"));
 const { initializeApp } = localRequire("firebase-admin/app");
 const { getAuth } = localRequire("firebase-admin/auth");
 const { getFirestore } = localRequire("firebase-admin/firestore");
@@ -16,12 +21,12 @@ initializeApp({projectId: project});
 
 const auth = getAuth();
 const db = getFirestore();
-async function account(kind, admin) {
+async function account(kind, admin, accountStatus = "active") {
   const password = randomUUID();
   const email = `routing-${kind}@example.test`;
   const user = await auth.createUser({email, password});
   if (admin) await auth.setCustomUserClaims(user.uid, {admin: true});
-  await db.doc(`users/${user.uid}`).set({displayName: kind, role: admin ? "admin" : "citizen", accountStatus: "active"});
+  await db.doc(`users/${user.uid}`).set({displayName: kind, role: admin ? "admin" : "citizen", accountStatus});
   const response = await fetch(`http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake-api-key`, {
     method: "POST",
     headers: {"content-type": "application/json"},
@@ -32,12 +37,101 @@ async function account(kind, admin) {
 }
 
 async function save(token, data) {
-  const response = await fetch(`http://127.0.0.1:5001/${project}/us-central1/saveAuthority`, {
+  const response = await fetch(`http://${functionsHost}/${project}/us-central1/saveAuthority`, {
     method: "POST",
-    headers: {"content-type": "application/json", authorization: `Bearer ${token}`},
+    headers: {"content-type": "application/json", ...(token && {authorization: `Bearer ${token}`})},
     body: JSON.stringify({data}),
   });
   return {status: response.status, body: await response.json()};
+}
+
+async function verifyImports(admin, citizen, record) {
+  const importRecord = {
+    ...record, operation: "import", authorityId: "mbpp", isActive: false,
+    routing: {...record.routing, coverageEvidence: [record.routing.verificationSource]},
+  };
+  const submit = (data = importRecord) => save(admin.token, data);
+  const denied = await Promise.all([
+    save(null, importRecord), save(citizen.token, importRecord),
+    account("inactive", true, "inactive").then((user) => save(user.token, importRecord)),
+    account("suspended", true, "suspended").then((user) => save(user.token, importRecord)),
+    submit({...importRecord, isActive: true}), submit({...importRecord, routingRequired: true}),
+    submit({...importRecord, authorityId: "sepang"}),
+    submit({...importRecord, routing: {...importRecord.routing, coverageEvidence: ["http://example.org/"]}}),
+    submit({...importRecord, routing: {...importRecord.routing, serviceCategoryIds: {water_supply: "sanitation"}}}),
+  ]);
+  assert.deepEqual(denied.map(({status}) => status), [401, 403, 403, 403, 400, 400, 400, 400, 400]);
+  const privateRef = db.doc("authorities/mbpp");
+  const publicRef = db.doc("publicAuthorities/mbpp");
+  const auditRef = db.doc("adminLogs/authority_import_v1_mbpp");
+  const infrastructure = db.doc("categories/infrastructure");
+  await infrastructure.update({isActive: false});
+  assert.equal((await submit()).status, 400);
+  assert((await db.getAll(privateRef, publicRef, auditRef)).every((doc) => !doc.exists));
+  await infrastructure.update({isActive: true});
+  for (const partialRef of [privateRef, publicRef]) {
+    await partialRef.set({sentinel: true});
+    assert.equal((await submit()).body.error.status, "FAILED_PRECONDITION");
+    assert.equal((await partialRef.get()).get("sentinel"), true);
+    assert.equal((await auditRef.get()).exists, false);
+    await partialRef.delete();
+  }
+  await auditRef.set({sentinel: true});
+  assert.equal((await submit()).body.error.status, "ALREADY_EXISTS");
+  assert.equal((await auditRef.get()).get("sentinel"), true);
+  assert((await db.getAll(privateRef, publicRef)).every((doc) => !doc.exists));
+  await auditRef.delete();
+
+  const expectedResult = {authorityId: "mbpp", auditId: auditRef.id};
+  const concurrent = await Promise.all([submit(), submit(), submit()]);
+  for (const response of concurrent) assert.deepEqual(response.body.result, expectedResult, JSON.stringify(response.body));
+  const before = await db.getAll(privateRef, publicRef, auditRef);
+  assert.deepEqual((await submit({...importRecord, authorityName: ` ${record.authorityName} `})).body.result, expectedResult);
+  assert.equal((await submit({...importRecord, authorityName: "Different name"})).body.error.status, "ALREADY_EXISTS");
+  const after = await db.getAll(privateRef, publicRef, auditRef);
+  for (const [index, doc] of after.entries()) assert(doc.updateTime.isEqual(before[index].updateTime));
+  assert.equal(after[0].get("isActive"), false);
+  assert.equal(after[1].get("isActive"), false);
+  assert(after.slice(0, 2).every((doc) => doc.get("routingRequired") === undefined));
+  assert.deepEqual(after[0].get("routing.coverageEvidence"), importRecord.routing.coverageEvidence);
+  for (const field of ["complaintEmail", "contactPhone", "routing.verificationSource", "routing.lastVerified",
+    "routing.coverageEvidence", "routing.emailVerificationStatus", "routing.hotline", "routing.complaintPortalUrl"]) {
+    assert.equal(after[1].get(field), undefined);
+  }
+  const audits = db.collection("adminLogs").where("targetId", "==", "mbpp");
+  assert.equal((await audits.get()).size, 1);
+  await auditRef.update({importDigest: "fixture conflict"});
+  assert.equal((await submit()).body.error.status, "ALREADY_EXISTS");
+  assert.equal((await audits.get()).size, 1);
+  const legacy = {...record, authorityId: "kdebwm"};
+  assert.equal((await save(admin.token, legacy)).status, 200);
+  assert.equal((await save(admin.token, {...legacy, isActive: false})).status, 200);
+  assert.equal((await db.doc("publicAuthorities/kdebwm").get()).get("isActive"), false);
+  assert.equal((await submit({...importRecord, authorityId: "kdebwm"})).body.error.status, "ALREADY_EXISTS");
+
+  if (process.env.FYP_AUTHORITY_TEST_PLAN) {
+    const plan = JSON.parse(readFileSync(process.env.FYP_AUTHORITY_TEST_PLAN, "utf8"));
+    assert.equal(plan.records.length, 18);
+    const kdebAudit = await db.collection("adminLogs").where("targetId", "==", "kdebwm").get();
+    const cleanup = db.batch().delete(privateRef).delete(publicRef).delete(auditRef)
+      .delete(db.doc("authorities/kdebwm")).delete(db.doc("publicAuthorities/kdebwm"));
+    for (const doc of kdebAudit.docs) cleanup.delete(doc.ref);
+    await cleanup.commit();
+    for (const item of plan.records) {
+      const payload = {...item.privateFields, operation: "import", authorityId: item.id};
+      const response = await submit(payload);
+      assert.equal(response.status, 200, `${item.id}: ${JSON.stringify(response.body)}`);
+      const [privateDoc, publicDoc, log] = await db.getAll(db.doc(item.privatePath), db.doc(item.publicPath),
+        db.doc(`adminLogs/${response.body.result.auditId}`));
+      assert.deepEqual(privateDoc.data(), item.privateFields, item.privatePath);
+      assert.deepEqual(publicDoc.data(), item.publicFields, item.publicPath);
+      assert.equal(log.get("adminId"), admin.uid);
+      assert.equal(log.get("actionType"), "save_authority");
+      assert.equal((await db.collection("adminLogs").where("targetId", "==", item.id).get()).size, 1);
+    }
+    console.log("The exact 18-record import plan matched all emulator projections and audit entries.");
+  }
+  console.log("Import checks passed: authorization, atomic failure and recovery, partial pairs, concurrency, retries, collisions and privacy.");
 }
 
 async function main() {
@@ -97,6 +191,8 @@ async function main() {
   const audit = await db.collection("adminLogs").where("targetId", "==", "sepang").get();
   assert.equal(audit.size, 4);
   assert(audit.docs.every((doc) => doc.get("adminId") === admin.uid && doc.get("actionType") === "save_authority"));
+  await verifyImports(admin, citizen, record);
+  assert.equal((await db.collection("adminLogs").where("targetId", "==", "sepang").get()).size, 4);
   console.log("Authority emulator checks passed: optional phone, authorization, projection privacy, merge preservation, legacy edits, and audit records.");
 }
 
