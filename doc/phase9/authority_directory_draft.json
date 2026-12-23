@@ -1,0 +1,953 @@
+{
+  "schemaVersion": 1,
+  "scopeStateCodes": [
+    "perlis",
+    "kedah",
+    "penang",
+    "perak",
+    "selangor",
+    "negeri-sembilan",
+    "melaka",
+    "johor",
+    "pahang",
+    "terengganu",
+    "kelantan",
+    "kuala-lumpur",
+    "putrajaya"
+  ],
+  "coverageNotes": [
+    "Asset-specific codes require citizen confirmation of the managing organization. Internet requires a confirmed subscription. State lists are bounded routing scope, not proof of coverage at every premise.",
+    "Partial coverage never produces a confirmed match.",
+    "Category IDs reuse the existing seed IDs."
+  ],
+  "localityMappings": [
+    {
+      "stateCode": "selangor",
+      "districtCode": "sepang",
+      "localityCode": "cyberjaya",
+      "jurisdictionCode": "mps-sepang",
+      "sourceUrl": "https://www.mpsepang.gov.my/kebanggaan-sepang/",
+      "lastVerified": "2026-12-23"
+    }
+  ],
+  "authorities": [
+    {
+      "id": "sepang",
+      "authorityName": "Majlis Perbandaran Sepang",
+      "shortName": "MPSepang",
+      "organizationType": "municipal_council",
+      "department": "Unit Korporat dan Perhubungan Awam",
+      "state": "selangor",
+      "district": null,
+      "jurisdiction": "mps-sepang",
+      "coverage": [
+        {
+          "stateCodes": [
+            "selangor"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "mps-sepang",
+          "status": "verified",
+          "sourceUrl": "https://www.mpsepang.gov.my/kebanggaan-sepang/"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "municipal_streetlight",
+        "municipal_road",
+        "public_facility"
+      ],
+      "complaintEmail": "aduan@mpsepang.gov.my",
+      "contactPhone": "03-8319 0200",
+      "hotline": "1-800-88-0200",
+      "website": "https://www.mpsepang.gov.my",
+      "complaintPortalUrl": "https://www.mpsepang.gov.my/e-perkhidmatan/",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://www.mpsepang.gov.my/jabatan-pengurusan/",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "municipal_streetlight": "infrastructure",
+        "municipal_road": "infrastructure",
+        "public_facility": "infrastructure"
+      }
+    },
+    {
+      "id": "mbpp",
+      "authorityName": "Majlis Bandaraya Pulau Pinang",
+      "shortName": "MBPP",
+      "organizationType": "city_council",
+      "department": null,
+      "state": "penang",
+      "district": null,
+      "jurisdiction": "mbpp",
+      "coverage": [
+        {
+          "stateCodes": [
+            "penang"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "mbpp",
+          "status": "verified",
+          "sourceUrl": "https://ulesen.mbpp.gov.my/helpcenter"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure",
+        "sanitation"
+      ],
+      "serviceCodes": [
+        "municipal_streetlight",
+        "municipal_road",
+        "public_facility",
+        "waste",
+        "local_drainage"
+      ],
+      "complaintEmail": "aduan@mbpp.gov.my",
+      "contactPhone": null,
+      "hotline": "04-263 7637",
+      "website": "https://ulesen.mbpp.gov.my",
+      "complaintPortalUrl": "https://aduan.mbpp.gov.my/",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://ulesen.mbpp.gov.my/helpcenter",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "municipal_streetlight": "infrastructure",
+        "municipal_road": "infrastructure",
+        "public_facility": "infrastructure",
+        "waste": "sanitation",
+        "local_drainage": "sanitation"
+      }
+    },
+    {
+      "id": "jkr",
+      "authorityName": "Jabatan Kerja Raya Malaysia",
+      "shortName": "JKR",
+      "organizationType": "government_department",
+      "department": "Cawangan Dasar dan Pengurusan Korporat",
+      "state": null,
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "perlis",
+            "kedah",
+            "penang",
+            "perak",
+            "selangor",
+            "negeri-sembilan",
+            "melaka",
+            "johor",
+            "pahang",
+            "terengganu",
+            "kelantan",
+            "kuala-lumpur",
+            "putrajaya"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://www.kkr.gov.my/ms/myjalan-dasar-privasi"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "jkr_road"
+      ],
+      "complaintEmail": "aduan@jkr.gov.my",
+      "contactPhone": null,
+      "hotline": null,
+      "website": "https://jkr.spab.gov.my",
+      "complaintPortalUrl": "https://jkr.spab.gov.my/",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://jkr.spab.gov.my/",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "jkr_road": "infrastructure"
+      }
+    },
+    {
+      "id": "tnb",
+      "authorityName": "Tenaga Nasional Berhad",
+      "shortName": "TNB",
+      "organizationType": "electricity_provider",
+      "department": "TNB CareLine",
+      "state": null,
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "perlis",
+            "kedah",
+            "penang",
+            "perak",
+            "selangor",
+            "negeri-sembilan",
+            "melaka",
+            "johor",
+            "pahang",
+            "terengganu",
+            "kelantan",
+            "kuala-lumpur",
+            "putrajaya"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://www.tnb.com.my/contact-us/customer-care/"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "electricity_supply",
+        "tnb_streetlight"
+      ],
+      "complaintEmail": "tnbcareline@tnb.com.my",
+      "contactPhone": null,
+      "hotline": "15454",
+      "website": "https://www.tnb.com.my/",
+      "complaintPortalUrl": null,
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://aduan.st.gov.my/public_user/public_feedback_info.cfm",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "electricity_supply": "infrastructure",
+        "tnb_streetlight": "infrastructure"
+      }
+    },
+    {
+      "id": "jps",
+      "authorityName": "Jabatan Pengairan dan Saliran Malaysia",
+      "shortName": "JPS",
+      "organizationType": "government_department",
+      "department": null,
+      "state": null,
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "perlis",
+            "kedah",
+            "penang",
+            "perak",
+            "selangor",
+            "negeri-sembilan",
+            "melaka",
+            "johor",
+            "pahang",
+            "terengganu",
+            "kelantan",
+            "kuala-lumpur",
+            "putrajaya"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://www.water.gov.my/index.php/pages/view/2160?mid=223"
+        }
+      ],
+      "categoryIds": [
+        "sanitation",
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "jps_drainage",
+        "river_flooding"
+      ],
+      "complaintEmail": "pro@water.gov.my",
+      "contactPhone": null,
+      "hotline": "03-2616 1500",
+      "website": "https://www.water.gov.my",
+      "complaintPortalUrl": "https://water.spab.gov.my/",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://www.water.gov.my/index.php/pages/view/856",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "jps_drainage": "sanitation",
+        "river_flooding": "infrastructure"
+      }
+    },
+    {
+      "id": "iwk",
+      "authorityName": "Indah Water Konsortium Sdn Bhd",
+      "shortName": "IWK",
+      "organizationType": "sewerage_provider",
+      "department": "Customer Service Centre",
+      "state": null,
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "perlis",
+            "kedah",
+            "penang",
+            "perak",
+            "selangor",
+            "negeri-sembilan",
+            "melaka",
+            "johor",
+            "pahang",
+            "terengganu",
+            "kelantan",
+            "kuala-lumpur",
+            "putrajaya"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "partial",
+          "sourceUrl": "https://iwk.com.my/contact-us/v/overview"
+        }
+      ],
+      "categoryIds": [
+        "sanitation"
+      ],
+      "serviceCodes": [
+        "sewerage"
+      ],
+      "complaintEmail": "care@iwk.com.my",
+      "contactPhone": null,
+      "hotline": "03-2083 2828",
+      "website": "https://iwk.com.my",
+      "complaintPortalUrl": null,
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://iwk.com.my/customer-charter",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "sewerage": "sanitation"
+      }
+    },
+    {
+      "id": "swcorp",
+      "authorityName": "Perbadanan Pengurusan Sisa Pepejal dan Pembersihan Awam",
+      "shortName": "SWCorp",
+      "organizationType": "regulator",
+      "department": null,
+      "state": null,
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "perlis",
+            "kedah",
+            "melaka",
+            "negeri-sembilan",
+            "johor",
+            "pahang",
+            "kuala-lumpur",
+            "putrajaya"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://www.swcorp.gov.my/en/frequently-asked-questions-faq/"
+        }
+      ],
+      "categoryIds": [
+        "sanitation"
+      ],
+      "serviceCodes": [
+        "waste"
+      ],
+      "complaintEmail": "customer@swcorp.my",
+      "contactPhone": null,
+      "hotline": null,
+      "website": "https://www.swcorp.gov.my",
+      "complaintPortalUrl": "https://www.swcorp.gov.my/create-new-ticket/",
+      "role": "escalation",
+      "providerCode": null,
+      "sourceUrl": "https://www.swcorp.gov.my/create-new-ticket/",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "waste": "sanitation"
+      }
+    },
+    {
+      "id": "unifi",
+      "authorityName": "Unifi (Telekom Malaysia)",
+      "shortName": "Unifi",
+      "organizationType": "isp",
+      "department": null,
+      "state": null,
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "perlis",
+            "kedah",
+            "penang",
+            "perak",
+            "selangor",
+            "negeri-sembilan",
+            "melaka",
+            "johor",
+            "pahang",
+            "terengganu",
+            "kelantan",
+            "kuala-lumpur",
+            "putrajaya"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://unifi.com.my/support/contact-us?id=0"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "internet"
+      ],
+      "complaintEmail": "help@unifi.com.my",
+      "contactPhone": null,
+      "hotline": "100",
+      "website": "https://unifi.com.my",
+      "complaintPortalUrl": "https://unifi.com.my/support/contact-us?id=0",
+      "role": "primary",
+      "providerCode": "unifi",
+      "sourceUrl": "https://unifi.com.my/support/contact-us?id=0",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "internet": "infrastructure"
+      }
+    },
+    {
+      "id": "cfm",
+      "authorityName": "Communications and Multimedia Consumer Forum of Malaysia",
+      "shortName": "CFM",
+      "organizationType": "consumer_forum",
+      "department": null,
+      "state": null,
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "perlis",
+            "kedah",
+            "penang",
+            "perak",
+            "selangor",
+            "negeri-sembilan",
+            "melaka",
+            "johor",
+            "pahang",
+            "terengganu",
+            "kelantan",
+            "kuala-lumpur",
+            "putrajaya"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://cfm.my/new-complaint/?lang=en"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "telecom_consumer_complaint"
+      ],
+      "complaintEmail": "aduan@cfm.my",
+      "contactPhone": null,
+      "hotline": "1-800-188-030",
+      "website": "https://cfm.my",
+      "complaintPortalUrl": "https://aduan.mcmc.gov.my/",
+      "role": "escalation",
+      "providerCode": null,
+      "sourceUrl": "https://cfm.my/new-complaint/?lang=en",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "telecom_consumer_complaint": "infrastructure"
+      }
+    },
+    {
+      "id": "ranhill-saj",
+      "authorityName": "Ranhill SAJ Sdn Bhd",
+      "shortName": "SAJ",
+      "organizationType": "water_provider",
+      "department": null,
+      "state": "johor",
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "johor"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://www.ranhillsaj.com.my/saj-info-centre-sajic"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "water_supply"
+      ],
+      "complaintEmail": "customer.care@ranhill.com.my",
+      "contactPhone": null,
+      "hotline": "1-800-88-7474",
+      "website": "https://www.ranhillsaj.com.my",
+      "complaintPortalUrl": null,
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://www.ranhillsaj.com.my/saj-info-centre-sajic",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "water_supply": "infrastructure"
+      }
+    },
+    {
+      "id": "pbapp",
+      "authorityName": "Perbadanan Bekalan Air Pulau Pinang Sdn Bhd",
+      "shortName": "PBAPP",
+      "organizationType": "water_provider",
+      "department": null,
+      "state": "penang",
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "penang"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://pba.com.my/pdf/news/2024/22022024_PBAPP_DirtyHotelWater_TikTok.pdf#page=2"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "water_supply"
+      ],
+      "complaintEmail": "customer@pba.com.my",
+      "contactPhone": null,
+      "hotline": "04-255 8255",
+      "website": "https://pba.com.my",
+      "complaintPortalUrl": null,
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://pba.com.my/pdf/news/2024/22022024_PBAPP_DirtyHotelWater_TikTok.pdf#page=2",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "water_supply": "infrastructure"
+      }
+    },
+    {
+      "id": "sada",
+      "authorityName": "Syarikat Air Darul Aman Sdn Bhd",
+      "shortName": "SADA",
+      "organizationType": "water_provider",
+      "department": null,
+      "state": "kedah",
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "kedah"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://www.sada.com.my/AduanGangguan"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "water_supply"
+      ],
+      "complaintEmail": "aduan@sada.com.my",
+      "contactPhone": null,
+      "hotline": "15404",
+      "website": "https://www.sada.com.my",
+      "complaintPortalUrl": "https://www.sada.com.my/AduanGangguan",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://www.sada.com.my/AduanGangguan",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "water_supply": "infrastructure"
+      }
+    },
+    {
+      "id": "aksb",
+      "authorityName": "Air Kelantan Sdn Bhd",
+      "shortName": "AKSB",
+      "organizationType": "water_provider",
+      "department": null,
+      "state": "kelantan",
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "kelantan"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://pintas.airkelantan.com.my/"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "water_supply"
+      ],
+      "complaintEmail": "aduan@airkelantan.com.my",
+      "contactPhone": null,
+      "hotline": "15777",
+      "website": "https://pintas.airkelantan.com.my",
+      "complaintPortalUrl": "https://pintas.airkelantan.com.my/",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://pintas.airkelantan.com.my/",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "water_supply": "infrastructure"
+      }
+    },
+    {
+      "id": "satu",
+      "authorityName": "Syarikat Air Terengganu Sdn Bhd",
+      "shortName": "SATU",
+      "organizationType": "water_provider",
+      "department": null,
+      "state": "terengganu",
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "terengganu"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://www.satuwater.com.my/v4/index.php/hubungi-kami"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "water_supply"
+      ],
+      "complaintEmail": "helpdesk@satuwater.com.my",
+      "contactPhone": null,
+      "hotline": "15511",
+      "website": "https://www.satuwater.com.my",
+      "complaintPortalUrl": null,
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://www.satuwater.com.my/v4/index.php/hubungi-kami",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "water_supply": "infrastructure"
+      }
+    },
+    {
+      "id": "paip",
+      "authorityName": "Pengurusan Air Pahang Berhad",
+      "shortName": "PAIP",
+      "organizationType": "water_provider",
+      "department": null,
+      "state": "pahang",
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "pahang"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://myairpahang.paip.com.my/faq?lang=ms"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "water_supply"
+      ],
+      "complaintEmail": "aduan@paip.com.my",
+      "contactPhone": null,
+      "hotline": "09-573 9999",
+      "website": "https://myairpahang.paip.com.my/",
+      "complaintPortalUrl": null,
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://myairpahang.paip.com.my/faq?lang=ms",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "water_supply": "infrastructure"
+      }
+    },
+    {
+      "id": "lap",
+      "authorityName": "Lembaga Air Perak",
+      "shortName": "LAP",
+      "organizationType": "water_provider",
+      "department": null,
+      "state": "perak",
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "perak"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://mylapapps.lap.com.my/"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "water_supply"
+      ],
+      "complaintEmail": "aduanadmin@lap.com.my",
+      "contactPhone": null,
+      "hotline": null,
+      "website": "https://lap.com.my/",
+      "complaintPortalUrl": null,
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://mylapapps.lap.com.my/",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "water_supply": "infrastructure"
+      }
+    },
+    {
+      "id": "samb",
+      "authorityName": "Syarikat Air Melaka Berhad",
+      "shortName": "SAMB",
+      "organizationType": "water_provider",
+      "department": null,
+      "state": "melaka",
+      "district": null,
+      "jurisdiction": null,
+      "coverage": [
+        {
+          "stateCodes": [
+            "melaka"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": null,
+          "status": "verified",
+          "sourceUrl": "https://samb.com.my/hubungi-kami/"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "water_supply"
+      ],
+      "complaintEmail": "aduan@samb.com.my",
+      "contactPhone": null,
+      "hotline": null,
+      "website": "https://samb.com.my/",
+      "complaintPortalUrl": null,
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://samb.com.my/hubungi-kami/",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "water_supply": "infrastructure"
+      }
+    },
+    {
+      "id": "mdkp",
+      "authorityName": "Majlis Daerah Kuala Pilah",
+      "shortName": "MDKP",
+      "organizationType": "district_council",
+      "department": null,
+      "state": "negeri-sembilan",
+      "district": null,
+      "jurisdiction": "mdkp",
+      "coverage": [
+        {
+          "stateCodes": [
+            "negeri-sembilan"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "mdkp",
+          "status": "verified",
+          "sourceUrl": "https://mdkp.gov.my/soalan-lazim-2/"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "public_facility"
+      ],
+      "complaintEmail": "aduan@mdkp.gov.my",
+      "contactPhone": null,
+      "hotline": null,
+      "website": "https://mdkp.gov.my/",
+      "complaintPortalUrl": "https://mdkp.spab.gov.my/",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://mdkp.gov.my/soalan-lazim-2/",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "public_facility": "infrastructure"
+      }
+    },
+    {
+      "id": "kdebwm",
+      "authorityName": "KDEB Waste Management Sdn Bhd",
+      "shortName": "KDEBWM",
+      "organizationType": "waste_provider",
+      "department": null,
+      "state": "selangor",
+      "district": null,
+      "jurisdiction": "mpks",
+      "coverage": [
+        {
+          "stateCodes": [
+            "selangor"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "mpks",
+          "status": "verified",
+          "sourceUrl": "https://mdks.gov.my/ms/pengurusan-sisa"
+        }
+      ],
+      "categoryIds": [
+        "sanitation"
+      ],
+      "serviceCodes": [
+        "waste"
+      ],
+      "complaintEmail": "iclean@kdebwm.com",
+      "contactPhone": null,
+      "hotline": null,
+      "website": "https://www.kdebwm.com/",
+      "complaintPortalUrl": null,
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://mdks.gov.my/ms/pengurusan-sisa",
+      "lastVerified": "2026-12-23",
+      "emailVerificationStatus": "verified",
+      "isActive": true,
+      "serviceCategoryIds": {
+        "waste": "sanitation"
+      }
+    }
+  ],
+  "excluded": [
+    {
+      "name": "Air Selangor",
+      "reason": "Published complaint mailbox discontinued; use help centre or 15300.",
+      "sourceUrl": "https://hydrohub.airselangor.com/visual/penaiktarafan-sistem-perhubungan-pelanggan-air-selangor-bermula-1-julai-2021-26-jun-2021/?lang=ms"
+    },
+    {
+      "name": "Perbadanan Putrajaya",
+      "reason": "Complaint page specifies portal and hotline. General PPj inbox not explicitly designated for complaints.",
+      "sourceUrl": "https://www.ppj.gov.my/second-page/sistem-pengurusan-aduan-awam"
+    },
+    {
+      "name": "Maxis",
+      "reason": "Eligible email not verified on official support page.",
+      "sourceUrl": "https://www.maxis.com.my/en/contact-us/"
+    },
+    {
+      "name": "CelcomDigi",
+      "reason": "Eligible email not verified on official support page.",
+      "sourceUrl": "https://help.celcomdigi.com/"
+    },
+    {
+      "name": "MYJalan",
+      "reason": "Verified app referral, no eligible referral email verified.",
+      "sourceUrl": "https://www.malaysia.gov.my/my/digital-services/aduan-kerosakan-jalan-raya"
+    },
+    {
+      "name": "Syarikat Air Perlis",
+      "reason": "Exact complaint mailbox not readable on current provider page.",
+      "sourceUrl": "https://airperlis.com.my/faq/"
+    },
+    {
+      "name": "Dewan Bandaraya Kuala Lumpur",
+      "reason": "Official road complaints listed as portal and phone. No organizational mailbox verified for this service.",
+      "sourceUrl": "https://www.dbkl.gov.my/en/departments/jabatan-kejuruteraan-awam-dan-saliran"
+    },
+    {
+      "name": "Majlis Bandaraya Johor Bahru",
+      "reason": "Official public complaint page directs users to SISPAA and phone messaging. General information email is not designated for complaints.",
+      "sourceUrl": "https://www.mbjb.gov.my/ms/aduan-maklumbalas"
+    }
+  ]
+}

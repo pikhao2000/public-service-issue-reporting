@@ -21,6 +21,7 @@ class Issue {
     required this.description,
     this.council,
     this.pin,
+    this.routing,
     this.id,
     this.createdAt,
     this.aiAssisted = false,
@@ -40,6 +41,7 @@ class Issue {
   final String description;
   final String? council;
   final ({double latitude, double longitude})? pin;
+  final Map<String, String?>? routing;
   final IssueStatus status;
   final int votes;
   final int comments;

@@ -8,6 +8,8 @@ import 'package:geocoding/geocoding.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../models/issue.dart';
+import '../models/authority_option.dart';
+import '../services/authority_matcher.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'location_picker.dart';
 
@@ -15,10 +17,20 @@ class ReportIssuePage extends StatefulWidget {
   const ReportIssuePage({
     super.key,
     this.loadOptions,
+    this.loadRoutingAuthorities,
+    this.pickLocation,
+    this.lookupAddress,
+    this.analyzePhoto,
+    this.captureDraftPhoto,
     this.onSubmit,
     this.checkDuplicates,
   });
   final Future<List<Map<String, String>>> Function()? loadOptions;
+  final Future<List<AuthorityOption>> Function()? loadRoutingAuthorities;
+  final Future<LatLng?> Function(LatLng?)? pickLocation;
+  final Future<List<Placemark>> Function(double, double)? lookupAddress;
+  final Future<Map<String, dynamic>> Function(Uint8List)? analyzePhoto;
+  final Future<Uint8List?> Function()? captureDraftPhoto;
   final Future<void> Function(Issue)? onSubmit;
   final Future<List<String>> Function(Issue)? checkDuplicates;
 
@@ -42,23 +54,118 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
   int _addressEdits = 0;
   bool _lookingUpAddress = false;
   String? _addressFeedback;
+  bool get _routingEnabled => widget.loadRoutingAuthorities != null;
+  List<AuthorityOption> _authorities = [];
+  RoutingLocation _routingLocation = const RoutingLocation();
+  String? _service;
+  String? _provider;
+  static const _pilotMappings = [
+    LocalityJurisdiction(
+      stateCode: 'selangor',
+      districtCode: 'sepang',
+      localityCode: 'cyberjaya',
+      jurisdictionCode: 'mps-sepang',
+    ),
+  ];
+
+  AuthorityMatch get _authorityMatch =>
+      AuthorityMatcher(_authorities, localityMappings: _pilotMappings).match(
+        location: _routingLocation,
+        categoryId: _category,
+        serviceCode: _service,
+        selectedProviderCode: _provider,
+      );
+
+  void _refreshAuthority() {
+    if (_routingEnabled) {
+      _council = _authorityMatch.retainSelection(_council) ?? '';
+    }
+  }
+
+  void _changeCategory(String value) {
+    if (_category == value) return;
+    _category = value;
+    if (!_services.containsKey(_service)) {
+      _service = null;
+      _provider = null;
+    }
+    _refreshAuthority();
+  }
+
+  Map<String, String> get _services {
+    const labels = {
+      'municipal_streetlight': 'Municipal streetlight',
+      'tnb_streetlight': 'Confirmed TNB streetlight',
+      'electricity_supply': 'Electricity supply',
+      'municipal_road': 'Council road',
+      'jkr_road': 'Confirmed JKR road',
+      'road_unknown': 'Road owner unknown',
+      'public_facility': 'Public facility',
+      'internet': 'Internet service',
+      'telecom_consumer_complaint': 'Telecom escalation',
+      'water_supply': 'Water supply',
+      'waste': 'Waste collection',
+      'local_drainage': 'Local drainage',
+      'jps_drainage': 'JPS drainage',
+      'river_flooding': 'River flooding',
+      'sewerage': 'Sewerage',
+    };
+    final codes = {
+      for (final authority in _authorities)
+        if (authority.isActive && authority.hasEligibleEmail)
+          for (final code in authority.serviceCodes)
+            if (authority.supports(_category, code)) code,
+      if (_category == 'infrastructure') 'road_unknown',
+    };
+    return {
+      for (final code in codes) code: labels[code] ?? code.replaceAll('_', ' '),
+    };
+  }
+
+  String? _stateCode(String? value) {
+    final normalized = value?.trim().toLowerCase().replaceAll(' ', '-');
+    return switch (normalized) {
+      'pulau-pinang' => 'penang',
+      'malacca' => 'melaka',
+      'wilayah-persekutuan-kuala-lumpur' => 'kuala-lumpur',
+      'wilayah-persekutuan-putrajaya' => 'putrajaya',
+      'wilayah-persekutuan-labuan' => 'labuan',
+      _ => normalized,
+    };
+  }
 
   Future<void> _addressForPin(LatLng pin) async {
     final lookup = ++_addressLookup;
     final edits = _addressEdits;
     setState(() {
       if (_pin != pin) _address.clear();
+      if (_routingEnabled && _pin != pin) {
+        _routingLocation = const RoutingLocation();
+      }
       _pin = pin;
       _lookingUpAddress = true;
       _addressFeedback = null;
     });
 
     var address = '';
+    final locationHints = <(String?, String?)>{};
     try {
-      final results = await placemarkFromCoordinates(
+      final results = await (widget.lookupAddress ?? placemarkFromCoordinates)(
         pin.latitude,
         pin.longitude,
       ).timeout(const Duration(seconds: 8));
+      if (_routingEnabled) {
+        for (final place in results) {
+          final country = place.isoCountryCode?.trim().toUpperCase();
+          final state = country != null && country.isNotEmpty && country != 'MY'
+              ? 'outside-malaysia'
+              : _stateCode(place.administrativeArea);
+          final locality = place.locality?.trim().toLowerCase();
+          if (state != null && state.isNotEmpty) {
+            locationHints.add((state, locality));
+          }
+        }
+      }
       for (final place in results) {
         final parts = <String, String>{};
         for (final component in [
@@ -84,6 +191,15 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
     setState(() {
       _lookingUpAddress = false;
       if (edits != _addressEdits) return;
+      if (_routingEnabled) {
+        final hint = locationHints.length == 1 ? locationHints.single : null;
+        _routingLocation = RoutingLocation(
+          stateCode: hint?.$1,
+          localityCode: hint?.$2,
+          isAmbiguous: locationHints.length > 1,
+        );
+        _refreshAuthority();
+      }
       if (address.isEmpty) {
         _addressFeedback = 'Address unavailable. Enter it manually.';
       } else {
@@ -122,12 +238,17 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
     setState(() => _loadingOptions = true);
     try {
       final options = await widget.loadOptions!();
+      final authorities = await widget.loadRoutingAuthorities?.call();
       if (!mounted) return;
       _categories = options.first;
       _councils = options.last;
+      if (authorities != null) {
+        _authorities = authorities;
+        _refreshAuthority();
+      }
       final missing = [
         if (_categories!.isEmpty) 'categories',
-        if (_councils!.isEmpty) 'municipal councils',
+        if (!_routingEnabled && _councils!.isEmpty) 'municipal councils',
       ];
       _directoryMessage = missing.isEmpty
           ? null
@@ -183,21 +304,34 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
     super.dispose();
   }
 
+  Future<Map<String, dynamic>> _analyzePhoto(Uint8List bytes) async {
+    final result = await FirebaseFunctions.instance
+        .httpsCallable(
+          'draftIssueFromImage',
+          options: HttpsCallableOptions(timeout: const Duration(seconds: 50)),
+        )
+        .call<Map<String, dynamic>>({'image': base64Encode(bytes)});
+    return result.data;
+  }
+
+  Future<Uint8List?> _captureDraftPhoto() async {
+    final photo = await ImagePicker().pickImage(
+      source: ImageSource.camera,
+      maxWidth: 1000,
+      maxHeight: 1000,
+      imageQuality: 85,
+      requestFullMetadata: false,
+    );
+    return photo == null ? null : _encodeDraftPhoto(photo);
+  }
+
   Future<void> _generateDraft() async {
     if (_drafting || _saving) return;
     setState(() => _drafting = true);
     try {
       while (mounted) {
-        final photo = await ImagePicker().pickImage(
-          source: ImageSource.camera,
-          maxWidth: 1000,
-          maxHeight: 1000,
-          imageQuality: 85,
-          requestFullMetadata: false,
-        );
-        if (!mounted || photo == null) return;
-        final bytes = await _encodeDraftPhoto(photo);
-        if (!mounted) return;
+        final bytes = await (widget.captureDraftPhoto ?? _captureDraftPhoto)();
+        if (!mounted || bytes == null) return;
         final send = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -229,16 +363,8 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
           ),
         );
         if (!mounted || send != true) return;
-        final result = await FirebaseFunctions.instance
-            .httpsCallable(
-              'draftIssueFromImage',
-              options: HttpsCallableOptions(
-                timeout: const Duration(seconds: 50),
-              ),
-            )
-            .call<Map<String, dynamic>>({'image': base64Encode(bytes)});
+        final draft = await (widget.analyzePhoto ?? _analyzePhoto)(bytes);
         if (!mounted) return;
-        final draft = result.data;
         final detected = draft['issueDetected'] == true;
         final categoryId = draft['categoryId'] as String;
         final categoryName = _categories?[categoryId];
@@ -328,6 +454,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
         setState(() {
           _titleInput.text = draft['title'] as String;
           _categoryField.currentState!.didChange(categoryId);
+          if (_routingEnabled) _changeCategory(categoryId);
           _notes.text = draft['description'] as String;
           _aiAssisted = true;
           if (attach && _media.length < _maxAttachments) {
@@ -403,6 +530,28 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
     }
     final form = _formKey.currentState!;
     if (!form.validate()) return;
+    Map<String, String?>? routing;
+    if (_routingEnabled) {
+      final match = _authorityMatch;
+      if (_lookingUpAddress || match.retainSelection(_council) == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Select a verified responsible authority.'),
+          ),
+        );
+        return;
+      }
+      routing = {
+        'stateCode': _routingLocation.stateCode,
+        'districtCode': match.districtCode,
+        'jurisdictionCode': match.jurisdictionCode,
+        'serviceCode': _service,
+        'providerCode': _provider,
+        'role': match.primary.any((authority) => authority.id == _council)
+            ? 'primary'
+            : 'escalation',
+      };
+    }
 
     form.save();
     final issue = Issue(
@@ -413,6 +562,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
       aiAssisted: _aiAssisted,
       attachments: List.unmodifiable(_media),
       council: _council,
+      routing: routing == null ? null : Map.unmodifiable(routing),
       pin: _pin == null
           ? null
           : (latitude: _pin!.latitude, longitude: _pin!.longitude),
@@ -500,6 +650,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
     String error,
     ValueChanged<String> save, {
     GlobalKey<FormFieldState<String>>? fieldKey,
+    ValueChanged<String?>? onChanged,
   }) {
     return DropdownButtonFormField<String>(
       key: fieldKey,
@@ -509,10 +660,244 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
         for (final option in options.entries)
           DropdownMenuItem(value: option.key, child: Text(option.value)),
       ],
-      onChanged: (_) {},
+      onChanged: onChanged ?? (_) {},
       validator: (value) => value == null ? error : null,
       onSaved: (value) => save(value!),
     );
+  }
+
+  List<Widget> _locationFields({bool includePin = true}) => [
+    _textField(
+      'Location',
+      'Enter a street, address, or nearby landmark.',
+      'Enter the issue location.',
+      (value) => _location = value,
+      controller: _address,
+      onChanged: (_) => setState(() {
+        _addressEdits++;
+        _addressFeedback = null;
+        if (_routingEnabled) {
+          _routingLocation = const RoutingLocation();
+          _refreshAuthority();
+        }
+      }),
+    ),
+    if (_lookingUpAddress)
+      const Padding(
+        padding: EdgeInsets.only(top: 8),
+        child: LinearProgressIndicator(semanticsLabel: 'Looking up address'),
+      ),
+    if (_addressFeedback case final feedback?)
+      Padding(padding: const EdgeInsets.only(top: 8), child: Text(feedback)),
+
+    if (includePin) _pinButton(),
+  ];
+
+  Widget _pinButton() {
+    if (LocationPicker.available || widget.pickLocation != null) {
+      return OutlinedButton.icon(
+        icon: const Icon(Icons.pin_drop_outlined),
+        label: Text(
+          _pin == null
+              ? 'Pin on map'
+              : 'Change pin (${_pin!.latitude.toStringAsFixed(5)}, ${_pin!.longitude.toStringAsFixed(5)})',
+        ),
+        onPressed: () async {
+          final picker = widget.pickLocation;
+          final navigator = Navigator.of(context);
+          final point = picker != null
+              ? await picker(_pin)
+              : await navigator.push<LatLng>(
+                  MaterialPageRoute(
+                    builder: (_) => LocationPicker(initial: _pin),
+                  ),
+                );
+          if (mounted && point != null) {
+            await _addressForPin(point);
+          }
+        },
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  Widget _routingSelect(
+    String label,
+    Map<String, String> choices,
+    String? value,
+    ValueChanged<String?> change,
+  ) {
+    final selected = choices.containsKey(value) ? value : null;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: DropdownButtonFormField<String>(
+        key: ValueKey((label, selected)),
+        initialValue: selected,
+        isExpanded: true,
+        decoration: InputDecoration(labelText: label),
+        items: [
+          for (final choice in choices.entries)
+            DropdownMenuItem(value: choice.key, child: Text(choice.value)),
+        ],
+        onChanged: _saving || choices.isEmpty ? null : change,
+      ),
+    );
+  }
+
+  List<Widget> _routingFields() {
+    if (_lookingUpAddress) return [];
+    final result = _authorityMatch;
+    final state = _routingLocation.stateCode;
+    final jurisdictionOptions = <String, String>{
+      for (final authority in _authorities)
+        for (final coverage in authority.coverage)
+          if (authority.isActive &&
+              authority.hasEligibleEmail &&
+              coverage.status == AuthorityCoverageStatus.verified &&
+              coverage.stateCodes.contains(state) &&
+              coverage.jurisdictionCode != null)
+            coverage.jurisdictionCode!: authority.name,
+    };
+    final districtOptions = <String, String>{
+      for (final authority in _authorities)
+        if (authority.isActive &&
+            authority.hasEligibleEmail &&
+            _service != null &&
+            authority.supports(_category, _service!))
+          for (final coverage in authority.coverage)
+            if (coverage.status == AuthorityCoverageStatus.verified &&
+                coverage.stateCodes.contains(state) &&
+                coverage.districtCode != null &&
+                (coverage.jurisdictionCode == null ||
+                    _routingLocation.jurisdictionCode == null ||
+                    _routingLocation.jurisdictionCode ==
+                        coverage.jurisdictionCode))
+              coverage.districtCode!: coverage.districtCode!.replaceAll(
+                '-',
+                ' ',
+              ),
+    };
+    final providers = <String, String>{
+      for (final authority in _authorities)
+        if (authority.isActive &&
+            authority.hasEligibleEmail &&
+            authority.supports(_category, 'internet') &&
+            authority.providerCode != null &&
+            authority.coverage.any(
+              (coverage) =>
+                  coverage.status == AuthorityCoverageStatus.verified &&
+                  coverage.stateCodes.contains(state),
+            ))
+          authority.providerCode!: authority.name,
+    };
+    final options = {
+      for (final authority in result.primary) authority.id: authority.name,
+      for (final authority in result.escalation)
+        authority.id: '${authority.name} (escalation)',
+    };
+    return [
+      if (state == null || _routingLocation.isAmbiguous)
+        _routingSelect(
+          'Confirm state',
+          {
+            for (final code in AuthorityMatcher.supportedStates)
+              code: code
+                  .split('-')
+                  .map((part) => '${part[0].toUpperCase()}${part.substring(1)}')
+                  .join(' '),
+          },
+          null,
+          (value) => setState(() {
+            _routingLocation = RoutingLocation(stateCode: value);
+            _refreshAuthority();
+          }),
+        )
+      else if (AuthorityMatcher.supportedStates.contains(state))
+        TextButton(
+          onPressed: _saving
+              ? null
+              : () => setState(() {
+                  _routingLocation = const RoutingLocation();
+                  _refreshAuthority();
+                }),
+          child: Text('Change state (${state.replaceAll('-', ' ')})'),
+        ),
+      if (_category.isNotEmpty)
+        _routingSelect('Service type', _services, _service, (value) {
+          setState(() {
+            if (_service != value) _provider = null;
+            _service = value;
+            _refreshAuthority();
+          });
+        }),
+      if (_service == 'internet' && providers.isNotEmpty)
+        _routingSelect('Subscribed provider', providers, _provider, (value) {
+          setState(() {
+            _provider = value;
+            _refreshAuthority();
+          });
+        }),
+      if ((result.fallback == RoutingFallback.confirmLocation ||
+              _routingLocation.jurisdictionCode != null) &&
+          jurisdictionOptions.isNotEmpty)
+        _routingSelect(
+          'Confirm local authority area',
+          jurisdictionOptions,
+          _routingLocation.jurisdictionCode,
+          (value) => setState(() {
+            _routingLocation = RoutingLocation(
+              stateCode: state,
+              jurisdictionCode: value,
+            );
+            _refreshAuthority();
+          }),
+        ),
+      if ((result.fallback == RoutingFallback.confirmLocation ||
+              _routingLocation.districtCode != null) &&
+          districtOptions.isNotEmpty)
+        _routingSelect(
+          'Confirm administrative district',
+          districtOptions,
+          _routingLocation.districtCode,
+          (value) => setState(() {
+            _routingLocation = RoutingLocation(
+              stateCode: state,
+              districtCode: value,
+              jurisdictionCode: _routingLocation.jurisdictionCode,
+            );
+            _refreshAuthority();
+          }),
+        ),
+      _routingSelect(
+        'Responsible Authority / Service Provider',
+        options,
+        _council,
+        (value) => setState(() => _council = value ?? ''),
+      ),
+      if (result.fallback != RoutingFallback.none)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(switch (result.fallback) {
+            RoutingFallback.outsideSupportedArea =>
+              'Routing is available in Peninsular Malaysia only.',
+            RoutingFallback.confirmLocation =>
+              'Confirm the location or local authority area.',
+            RoutingFallback.confirmService =>
+              'Select a category and service type.',
+            RoutingFallback.confirmProvider =>
+              providers.isEmpty
+                  ? 'No verified email-eligible provider matches this location.'
+                  : 'Confirm your subscribed provider.',
+            RoutingFallback.confirmRoadOwnership =>
+              'Confirm who maintains this road before selecting an authority.',
+            RoutingFallback.confirmCoverage =>
+              'Service coverage could not be verified for this location.',
+            RoutingFallback.escalationOnly =>
+              'Only an escalation recipient matches.',
+            _ => 'No verified email-eligible organization matches.',
+          }),
+        ),
+    ];
   }
 
   Widget _mediaTile(IconData icon, String label, VoidCallback pick) {
@@ -595,21 +980,28 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
                   'Select a category.',
                   (value) => _category = value,
                   fieldKey: _categoryField,
+                  onChanged: _routingEnabled
+                      ? (value) => setState(() => _changeCategory(value ?? ''))
+                      : null,
                 ),
                 const SizedBox(height: 16),
-                _select(
-                  'Municipal Council',
-                  _councils ??
-                      (widget.loadOptions != null
-                          ? <String, String>{}
-                          : const {
-                              'Majlis Perbandaran Sepang':
-                                  'Majlis Perbandaran Sepang',
-                              'Other council': 'Other council',
-                            }),
-                  'Select a council.',
-                  (value) => _council = value,
-                ),
+                if (_routingEnabled) ...[
+                  ..._locationFields(),
+                  ..._routingFields(),
+                ] else
+                  _select(
+                    'Municipal Council',
+                    _councils ??
+                        (widget.loadOptions != null
+                            ? <String, String>{}
+                            : const {
+                                'Majlis Perbandaran Sepang':
+                                    'Majlis Perbandaran Sepang',
+                                'Other council': 'Other council',
+                              }),
+                    'Select a council.',
+                    (value) => _council = value,
+                  ),
                 const SizedBox(height: 16),
                 _textField(
                   'Description',
@@ -659,29 +1051,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
                     ),
                   ),
                 const SizedBox(height: 16),
-                _textField(
-                  'Location',
-                  'Enter a street, address, or nearby landmark.',
-                  'Enter the issue location.',
-                  (value) => _location = value,
-                  controller: _address,
-                  onChanged: (_) => setState(() {
-                    _addressEdits++;
-                    _addressFeedback = null;
-                  }),
-                ),
-                if (_lookingUpAddress)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 8),
-                    child: LinearProgressIndicator(
-                      semanticsLabel: 'Looking up address',
-                    ),
-                  ),
-                if (_addressFeedback case final feedback?)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Text(feedback),
-                  ),
+                if (!_routingEnabled) ..._locationFields(includePin: false),
                 if (widget.onSubmit != null)
                   TextButton.icon(
                     onPressed: _drafting || _saving ? null : _generateDraft,
@@ -692,26 +1062,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
                   const LinearProgressIndicator(
                     semanticsLabel: 'Preparing AI photo draft',
                   ),
-                if (LocationPicker.available)
-                  OutlinedButton.icon(
-                    icon: const Icon(Icons.pin_drop_outlined),
-                    label: Text(
-                      _pin == null
-                          ? 'Pin on map'
-                          : 'Change pin (${_pin!.latitude.toStringAsFixed(5)}, ${_pin!.longitude.toStringAsFixed(5)})',
-                    ),
-                    onPressed: () async {
-                      final point = await Navigator.push<LatLng>(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => LocationPicker(initial: _pin),
-                        ),
-                      );
-                      if (mounted && point != null) {
-                        await _addressForPin(point);
-                      }
-                    },
-                  ),
+                if (!_routingEnabled) _pinButton(),
                 const SizedBox(height: 20),
                 FilledButton(
                   onPressed:

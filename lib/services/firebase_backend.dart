@@ -4,8 +4,73 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import '../models/issue.dart';
+import '../models/authority_option.dart';
 
 class FirebaseBackend {
+  static const localAuthorityRouting =
+      bool.fromEnvironment('LOCAL_FIREBASE') &&
+      bool.fromEnvironment('LOCAL_AUTHORITY_ROUTING');
+  static const _routingBuild = String.fromEnvironment(
+    'AUTHORITY_ROUTING_BUILD',
+  );
+
+  Future<({List<AuthorityOption> authorities, Map<String, String> categories})?>
+  productionRoutingPilot() async {
+    if (_routingBuild.isEmpty || const bool.fromEnvironment('LOCAL_FIREBASE')) {
+      return null;
+    }
+    try {
+      final response = await _functions
+          .httpsCallable(
+            'submitIssue',
+            options: HttpsCallableOptions(timeout: const Duration(seconds: 3)),
+          )
+          .call<Map<String, dynamic>>({
+            'action': 'routingReadiness',
+            'routingBuild': _routingBuild,
+          });
+      final authorities = [
+        for (final raw in response.data['authorities'] as List)
+          AuthorityOption.fromPublicDirectory(
+            raw['id'] as String,
+            Map<String, dynamic>.from(raw as Map),
+          ),
+      ];
+      final categories = Map<String, String>.from(
+        response.data['categories'] as Map? ?? {},
+      );
+      if (categories.isEmpty ||
+          !authorities.any(
+            (authority) =>
+                authority.isActive &&
+                authority.hasEligibleEmail &&
+                authority.role == AuthorityRole.primary &&
+                authority.categoryIds.any(categories.containsKey),
+          )) {
+        return null;
+      }
+      return (authorities: authorities, categories: categories);
+    } on Exception {
+      return null;
+    } on TypeError {
+      return null;
+    } on ArgumentError {
+      return null;
+    }
+  }
+
+  Future<List<AuthorityOption>> routingAuthorities() async {
+    final snapshot = await _db
+        .collection('publicAuthorities')
+        .where('isActive', isEqualTo: true)
+        .get();
+    return [
+      for (final doc in snapshot.docs)
+        if (doc.data()['routing'] is Map)
+          AuthorityOption.fromPublicDirectory(doc.id, doc.data()),
+    ];
+  }
+
   static const _projectId = String.fromEnvironment('FIREBASE_PROJECT_ID');
 
   static Future<FirebaseBackend?> initialize() async {
@@ -129,6 +194,13 @@ class FirebaseBackend {
       await _submitWithFunctions(requestId, issue);
     } on FirebaseFunctionsException catch (error) {
       if (error.code != 'not-found') rethrow;
+      if (issue.routing != null) {
+        throw FirebaseFunctionsException(
+          code: 'unavailable',
+          message:
+              'Verified routing is temporarily unavailable. Your report is still open. Try again.',
+        );
+      }
       if (issue.attachments.isNotEmpty) {
         throw FirebaseFunctionsException(
           code: 'failed-precondition',
@@ -176,6 +248,11 @@ class FirebaseBackend {
       'categoryId': issue.category,
       'authorityId': issue.council,
       'description': issue.description,
+      if (issue.routing != null) 'routing': issue.routing,
+      if (issue.routing != null &&
+          _routingBuild.isNotEmpty &&
+          !const bool.fromEnvironment('LOCAL_FIREBASE'))
+        'routingBuild': _routingBuild,
       if (issue.pin case final pin?)
         'location': {'latitude': pin.latitude, 'longitude': pin.longitude},
     });

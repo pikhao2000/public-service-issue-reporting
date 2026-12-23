@@ -58,9 +58,15 @@ class _HomePageState extends State<HomePage> {
   String? _categoryFilter;
   String? _areaFilter;
   late final _feed = widget.backend?.citizenIssues(mine: false);
+  bool _openingReport = false;
 
   Future<void> _reportIssue() async {
+    if (_openingReport) return;
+    _openingReport = true;
     final backend = widget.backend;
+    final pilot = await backend?.productionRoutingPilot();
+    _openingReport = false;
+    if (!mounted) return;
     final random = Random.secure();
     final requestId = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replaceAllMapped(
       RegExp('[xy]'),
@@ -70,11 +76,22 @@ class _HomePageState extends State<HomePage> {
     final issue = await Navigator.of(context).push<Issue>(
       MaterialPageRoute(
         builder: (context) => ReportIssuePage(
+          loadRoutingAuthorities: pilot != null
+              ? () async => pilot.authorities
+              : FirebaseBackend.localAuthorityRouting
+              ? backend?.routingAuthorities
+              : null,
           loadOptions: backend == null
               ? null
               : () => Future.wait([
-                  backend.activeOptions('categories', 'categoryName'),
-                  backend.activeOptions('publicAuthorities', 'authorityName'),
+                  if (pilot != null)
+                    Future.value(pilot.categories)
+                  else
+                    backend.activeOptions('categories', 'categoryName'),
+                  if (pilot != null || FirebaseBackend.localAuthorityRouting)
+                    Future.value(<String, String>{})
+                  else
+                    backend.activeOptions('publicAuthorities', 'authorityName'),
                 ]),
           checkDuplicates: backend?.potentialDuplicates,
           onSubmit: backend == null
@@ -196,234 +213,243 @@ class _HomePageState extends State<HomePage> {
 
     return Scaffold(
       backgroundColor: const Color(0xFFF1F2F7),
-      appBar: _tabAppBar(AppBar(
-        backgroundColor: const Color(0xFFF1F2F7),
-        surfaceTintColor: Colors.transparent,
-        automaticallyImplyLeading: false,
-        leading: Icon(_searching ? Icons.search : Icons.home_outlined),
-        centerTitle: true,
-        title: _searching
-            ? TextField(
-                autofocus: true,
-                decoration: const InputDecoration(
-                  hintText: 'Search issues',
-                  border: InputBorder.none,
-                  enabledBorder: InputBorder.none,
-                  focusedBorder: InputBorder.none,
+      appBar: _tabAppBar(
+        AppBar(
+          backgroundColor: const Color(0xFFF1F2F7),
+          surfaceTintColor: Colors.transparent,
+          automaticallyImplyLeading: false,
+          leading: Icon(_searching ? Icons.search : Icons.home_outlined),
+          centerTitle: true,
+          title: _searching
+              ? TextField(
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    hintText: 'Search issues',
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                  ),
+                  onChanged: (value) =>
+                      setState(() => _query = value.trim().toLowerCase()),
+                )
+              : const Text('Home'),
+          actions: [
+            PopupMenuButton<String>(
+              tooltip: 'Filter reports',
+              icon: const Icon(Icons.filter_list),
+              onSelected: (value) => setState(() {
+                if (value == 'clear') {
+                  _categoryFilter = null;
+                  _areaFilter = null;
+                } else if (value.startsWith('category/')) {
+                  _categoryFilter = value.substring(9);
+                } else {
+                  _areaFilter = value.substring(5);
+                }
+              }),
+              itemBuilder: (_) => [
+                const PopupMenuItem(
+                  value: 'clear',
+                  child: Text('Clear filters'),
                 ),
-                onChanged: (value) =>
-                    setState(() => _query = value.trim().toLowerCase()),
-              )
-            : const Text('Home'),
-        actions: [
-          PopupMenuButton<String>(
-            tooltip: 'Filter reports',
-            icon: const Icon(Icons.filter_list),
-            onSelected: (value) => setState(() {
-              if (value == 'clear') {
-                _categoryFilter = null;
-                _areaFilter = null;
-              } else if (value.startsWith('category/')) {
-                _categoryFilter = value.substring(9);
-              } else {
-                _areaFilter = value.substring(5);
-              }
-            }),
-            itemBuilder: (_) => [
-              const PopupMenuItem(value: 'clear', child: Text('Clear filters')),
-              for (final category
-                  in reports.map((issue) => issue.category).toSet())
-                CheckedPopupMenuItem(
-                  value: 'category/$category',
-                  checked: category == _categoryFilter,
-                  child: Text('Category · $category'),
-                ),
-              for (final area in reports.map((issue) => issue.area).toSet())
-                CheckedPopupMenuItem(
-                  value: 'area/$area',
-                  checked: area == _areaFilter,
-                  child: Text('Location · $area'),
-                ),
-            ],
-          ),
-          IconButton(
-            tooltip: _searching ? 'Close search' : 'Search issues',
-            icon: Icon(_searching ? Icons.close : Icons.search),
-            onPressed: () => setState(() {
-              _searching = !_searching;
-              _query = '';
-            }),
-          ),
-        ],
-      )),
-      body: _tabBody(Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 600),
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-            children: [
-              Row(
-                children: [
-                  Icon(hasVotes ? Icons.star : Icons.list_alt, size: 20),
-                  const SizedBox(width: 6),
-                  Text(
-                    hasVotes ? 'Most Upvoted Issues' : 'Reported Issues',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.bold,
+                for (final category
+                    in reports.map((issue) => issue.category).toSet())
+                  CheckedPopupMenuItem(
+                    value: 'category/$category',
+                    checked: category == _categoryFilter,
+                    child: Text('Category · $category'),
+                  ),
+                for (final area in reports.map((issue) => issue.area).toSet())
+                  CheckedPopupMenuItem(
+                    value: 'area/$area',
+                    checked: area == _areaFilter,
+                    child: Text('Location · $area'),
+                  ),
+              ],
+            ),
+            IconButton(
+              tooltip: _searching ? 'Close search' : 'Search issues',
+              icon: Icon(_searching ? Icons.close : Icons.search),
+              onPressed: () => setState(() {
+                _searching = !_searching;
+                _query = '';
+              }),
+            ),
+          ],
+        ),
+      ),
+      body: _tabBody(
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 600),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              children: [
+                Row(
+                  children: [
+                    Icon(hasVotes ? Icons.star : Icons.list_alt, size: 20),
+                    const SizedBox(width: 6),
+                    Text(
+                      hasVotes ? 'Most Upvoted Issues' : 'Reported Issues',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              if (issues.isEmpty)
-                Text(message ?? 'No issues match your search.'),
-              for (final issue in issues)
-                Card(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  color: Colors.white,
-                  surfaceTintColor: Colors.transparent,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                '${issue.area} · ${issue.category}',
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: const Color(0xFF667085),
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: switch (issue.status) {
-                                  IssueStatus.pending => const Color(
-                                    0xFFFFEACD,
-                                  ),
-                                  IssueStatus.resolved => const Color(
-                                    0xFFD9F5E4,
-                                  ),
-                                  IssueStatus.urgent => const Color(0xFFFFE1DE),
-                                  _ => colors.primaryContainer,
-                                },
-                                borderRadius: BorderRadius.circular(16),
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 9,
-                                  vertical: 4,
-                                ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (issues.isEmpty)
+                  Text(message ?? 'No issues match your search.'),
+                for (final issue in issues)
+                  Card(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    color: Colors.white,
+                    surfaceTintColor: Colors.transparent,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
                                 child: Text(
-                                  issue.status.label,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: colors.onSurface,
+                                  '${issue.area} · ${issue.category}',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: const Color(0xFF667085),
                                   ),
                                 ),
                               ),
+                              const SizedBox(width: 8),
+                              DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: switch (issue.status) {
+                                    IssueStatus.pending => const Color(
+                                      0xFFFFEACD,
+                                    ),
+                                    IssueStatus.resolved => const Color(
+                                      0xFFD9F5E4,
+                                    ),
+                                    IssueStatus.urgent => const Color(
+                                      0xFFFFE1DE,
+                                    ),
+                                    _ => colors.primaryContainer,
+                                  },
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 4,
+                                  ),
+                                  child: Text(
+                                    issue.status.label,
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: colors.onSurface,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            issue.title,
+                            style: theme.textTheme.titleSmall?.copyWith(
+                              fontWeight: FontWeight.bold,
                             ),
-                          ],
-                        ),
-                        const SizedBox(height: 5),
-                        Text(
-                          issue.title,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            fontWeight: FontWeight.bold,
                           ),
-                        ),
-                        const SizedBox(height: 5),
-                        Text(
-                          issue.description,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: const Color(0xFF667085),
+                          const SizedBox(height: 5),
+                          Text(
+                            issue.description,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: const Color(0xFF667085),
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 4),
-                        Wrap(
-                          spacing: 8,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            if (issue.id != null)
-                              StreamBuilder<bool>(
-                                stream: widget.backend!.watchVote(issue.id!),
-                                builder: (context, snapshot) => TextButton.icon(
+                          const SizedBox(height: 4),
+                          Wrap(
+                            spacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (issue.id != null)
+                                StreamBuilder<bool>(
+                                  stream: widget.backend!.watchVote(issue.id!),
+                                  builder: (context, snapshot) => TextButton.icon(
+                                    icon: Icon(
+                                      snapshot.data == true
+                                          ? Icons.thumb_up
+                                          : Icons.thumb_up_outlined,
+                                    ),
+                                    label: Text('${issue.votes}'),
+                                    onPressed: !snapshot.hasData
+                                        ? null
+                                        : () async {
+                                            try {
+                                              await widget.backend!.vote(
+                                                issue.id!,
+                                                !snapshot.data!,
+                                              );
+                                            } catch (_) {
+                                              if (context.mounted) {
+                                                ScaffoldMessenger.of(
+                                                  context,
+                                                ).showSnackBar(
+                                                  const SnackBar(
+                                                    content: Text(
+                                                      'Could not update your vote.',
+                                                    ),
+                                                  ),
+                                                );
+                                              }
+                                            }
+                                          },
+                                  ),
+                                )
+                              else
+                                TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                  onPressed: () => setState(() {
+                                    if (!_upvoted.remove(issue)) {
+                                      _upvoted.add(issue);
+                                    }
+                                  }),
                                   icon: Icon(
-                                    snapshot.data == true
+                                    _upvoted.contains(issue)
                                         ? Icons.thumb_up
                                         : Icons.thumb_up_outlined,
+                                    size: 16,
                                   ),
-                                  label: Text('${issue.votes}'),
-                                  onPressed: !snapshot.hasData
-                                      ? null
-                                      : () async {
-                                          try {
-                                            await widget.backend!.vote(
-                                              issue.id!,
-                                              !snapshot.data!,
-                                            );
-                                          } catch (_) {
-                                            if (context.mounted) {
-                                              ScaffoldMessenger.of(
-                                                context,
-                                              ).showSnackBar(
-                                                const SnackBar(
-                                                  content: Text(
-                                                    'Could not update your vote.',
-                                                  ),
-                                                ),
-                                              );
-                                            }
-                                          }
-                                        },
+                                  label: Text(
+                                    '${issue.votes + (_upvoted.contains(issue) ? 1 : 0)}',
+                                  ),
                                 ),
-                              )
-                            else
-                              TextButton.icon(
-                                style: TextButton.styleFrom(
-                                  padding: EdgeInsets.zero,
-                                ),
-                                onPressed: () => setState(() {
-                                  if (!_upvoted.remove(issue)) {
-                                    _upvoted.add(issue);
-                                  }
-                                }),
-                                icon: Icon(
-                                  _upvoted.contains(issue)
-                                      ? Icons.thumb_up
-                                      : Icons.thumb_up_outlined,
-                                  size: 16,
-                                ),
-                                label: Text(
-                                  '${issue.votes + (_upvoted.contains(issue) ? 1 : 0)}',
-                                ),
+                              Icon(
+                                Icons.chat_bubble_outline,
+                                size: 16,
+                                color: colors.onSurfaceVariant,
                               ),
-                            Icon(
-                              Icons.chat_bubble_outline,
-                              size: 16,
-                              color: colors.onSurfaceVariant,
-                            ),
-                            Text('${issue.comments}'),
-                            TextButton(
-                              onPressed: () => _openDetails(issue),
-                              child: const Text('View Details'),
-                            ),
-                          ],
-                        ),
-                      ],
+                              Text('${issue.comments}'),
+                              TextButton(
+                                onPressed: () => _openDetails(issue),
+                                child: const Text('View Details'),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
-      )),
+      ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _showProfile ? 3 : 0,
         height: 64,
