@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const { createRequire } = require("node:module");
 const { readFileSync } = require("node:fs");
 const path = require("node:path");
@@ -47,9 +47,9 @@ async function verifySepangPilot(admin, citizen) {
     .find((document) => document.name.endsWith(`/${ref.path}`)).fields).map(([key, encoded]) =>
     [key, Object.values(encoded)[0]])));
   const enrichment = {operation: "enrichSepangRouting", authorityId: "sepang"};
-  const prepare = {operation: "prepareRoutingPilot"};
-  const enable = {operation: "enableRoutingPilot"};
-  const disable = {operation: "disableRoutingPilot"};
+  const prepare = {operation: "prepareRoutingPilot", previousCycleId: null};
+  const enable = {operation: "enableRoutingPilot", cycleId: randomUUID()};
+  const disable = {operation: "disableRoutingPilot", cycleId: enable.cycleId};
   const call = (data) => save(admin.token, data);
   const checkStatus = async (promise, status) => {
     const response = await promise;
@@ -113,36 +113,82 @@ async function verifySepangPilot(admin, citizen) {
     return (await result.json()).result.authorities;
   };
   await checkStatus(call(enable), 400);
-  const prepared = await checkStatus(call(prepare), 200);
+  const fresh = await checkStatus(call(prepare), 200);
+  assert.equal(fresh.enabled, false);
+  assert.deepEqual(await checkStatus(call(prepare), 200), fresh);
+  assert.deepEqual((await configRef.get()).data(), {...scope, cycleId: fresh.cycleId, enabled: false});
+  await checkStatus(call({...disable, cycleId: fresh.cycleId}), 200);
+  await checkStatus(call({...enable, cycleId: fresh.cycleId}), 400);
+  // Replace only emulator fixtures to exercise adoption of the historic v1 schema.
+  const freshLogs = await db.collection("adminLogs").where("targetId", "==", "pilot").get();
+  const reset = db.batch().set(configRef, {...scope, enabled: false});
+  for (const log of freshLogs.docs) reset.delete(log.ref);
+  const v1 = ["prepare", "enable", "disable"].map(step => db.doc(`adminLogs/routing_pilot_v1_${step}`));
+  const digest = createHash("sha256")
+    .update(JSON.stringify(scope, Object.keys(scope).sort())).digest("hex");
+  for (const [index, step] of ["prepare", "enable", "disable"].entries()) {
+    reset.create(v1[index], {
+      actionType: `${step}_routing_pilot`, targetType: "routing_config", targetId: "pilot",
+      ...(step !== "disable" && {configDigest: digest}),
+      adminId: admin.uid, createdAt: new Date(),
+    });
+  }
+  await reset.commit();
+  const v1Before = await db.getAll(...v1);
+  const v1Predecessor = {...prepare, previousCycleId: "v1"};
+  const preparations = await Promise.all([call(v1Predecessor), call(v1Predecessor)]);
+  assert(preparations.every(({status}) => status === 200));
+  const prepared = preparations[0].body.result;
+  assert.deepEqual(preparations[1].body.result, prepared);
   assert.equal(prepared.enabled, false);
-  assert.deepEqual((await configRef.get()).data(), {...scope, enabled: false});
-  assert.deepEqual(await checkStatus(call(prepare), 200), prepared);
+  assert.deepEqual((await configRef.get()).data(), {...scope, cycleId: prepared.cycleId, enabled: false});
   assert.deepEqual(await ready(pilot, approvedBuild), []);
+
+  const activate = {...enable, cycleId: prepared.cycleId};
+  const deactivate = {...disable, cycleId: prepared.cycleId};
   await configRef.update({authorityIds: ["sepang", "mbpp"]});
-  await checkStatus(call(enable), 400);
+  await checkStatus(call(activate), 400);
   await configRef.update({authorityIds: ["sepang"]});
   const category = db.doc("categories/infrastructure");
   await category.update({isActive: false});
-  await checkStatus(call(enable), 400);
+  await checkStatus(call(activate), 400);
   assert.equal((await configRef.get()).get("enabled"), false);
   await category.update({isActive: true});
-  const enabled = await checkStatus(call(enable), 200);
+  const concurrent = await Promise.all([call(activate), call(activate), call({...activate, cycleId: randomUUID()})]);
+  assert.deepEqual(concurrent.map(({status}) => status), [200, 200, 400]);
+  const enabled = concurrent[0].body.result;
   assert.equal(enabled.enabled, true);
-  assert.deepEqual(await checkStatus(call(enable), 200), enabled);
+  assert.deepEqual(concurrent[1].body.result, enabled);
   assert.deepEqual((await ready(pilot, approvedBuild)).map((entry) => entry.id), ["sepang"]);
   assert.deepEqual(await ready(pilot, "unsupported-build"), []);
   assert.deepEqual(await ready(citizen, approvedBuild), []);
+  await checkStatus(call({...prepare, previousCycleId: prepared.cycleId}), 400);
+
   await category.update({isActive: false});
   await auth.updateUser(pilot.uid, {disabled: true});
-  const disabled = await checkStatus(call(disable), 200);
-  assert.deepEqual(await checkStatus(call(disable), 200), disabled);
-  assert.deepEqual((await configRef.get()).data(), {...scope, enabled: false});
+  const disabled = await checkStatus(call(deactivate), 200);
+  assert.deepEqual(await checkStatus(call(deactivate), 200), disabled);
+  assert.deepEqual((await configRef.get()).data(), {...scope, cycleId: prepared.cycleId, enabled: false});
   await category.update({isActive: true});
   await auth.updateUser(pilot.uid, {disabled: false});
   assert.deepEqual(await ready(pilot, approvedBuild), []);
-  await checkStatus(call(enable), 400);
+  await checkStatus(call(activate), 400);
+
+  const next = await checkStatus(call({...prepare, previousCycleId: prepared.cycleId}), 200);
+  assert.notEqual(next.cycleId, prepared.cycleId);
+  const nextActive = await checkStatus(call({...enable, cycleId: next.cycleId}), 200);
+  await checkStatus(call(v1Predecessor), 400);
+  await checkStatus(call(activate), 400);
+  await checkStatus(call(deactivate), 400);
+  assert.equal((await configRef.get()).get("enabled"), true);
+  const nextDisabled = await checkStatus(call({...disable, cycleId: next.cycleId}), 200);
+  assert.deepEqual(await ready(pilot, approvedBuild), []);
+  const v1After = await db.getAll(...v1);
+  assert(v1After.every((audit, index) => audit.updateTime.isEqual(v1Before[index].updateTime)));
   const pilotAudits = await db.collection("adminLogs").where("targetId", "==", "pilot").get();
-  assert.deepEqual(pilotAudits.docs.map((audit) => audit.id).sort(), [prepared.auditId, enabled.auditId, disabled.auditId].sort());
+  const expectedAuditIds = [...v1.map(ref => ref.id), prepared.auditId, enabled.auditId, disabled.auditId,
+    next.auditId, nextActive.auditId, nextDisabled.auditId];
+  assert.deepEqual(pilotAudits.docs.map((audit) => audit.id).sort(), expectedAuditIds.sort());
   const afterPilot = await db.getAll(...refs, enrichmentAudit);
   assert(afterPilot.every((snapshot, index) => snapshot.updateTime.isEqual(completed[index].updateTime)));
   console.log("Sepang and pilot emulator checks passed: exact projections, conflicts, authorization, scoping, audit uniqueness and rollback.");

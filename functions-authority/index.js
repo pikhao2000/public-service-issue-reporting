@@ -1,4 +1,4 @@
-const { createHash } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { FieldValue, getFirestore } = require("firebase-admin/firestore");
@@ -239,37 +239,44 @@ const pilotOperations = new Map([
   ["prepareRoutingPilot", "prepare"], ["enableRoutingPilot", "enable"], ["disableRoutingPilot", "disable"],
 ]);
 
-async function changePilot(uid, data, step) {
-  if (!hasExactKeys(data, ["operation"])) {
-    throw new HttpsError("invalid-argument", "Pilot operations use the preset scope.");
-  }
-  const adminRef = db.doc(`users/${uid}`);
-  const auditRef = db.doc(`adminLogs/routing_pilot_v1_${step}`);
-  const fields = {actionType: `${step}_routing_pilot`, targetType: "routing_config", targetId: "pilot"};
-  const result = (enabled, audited = true) => ({enabled, auditId: audited ? auditRef.id : null});
+const pilotCyclePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const pilotSteps = ["prepare", "enable", "disable"];
 
-  if (step === "disable") {
-    return db.runTransaction(async (transaction) => {
-      const [admin, config, audit] = await transaction.getAll(adminRef, pilotConfigRef, auditRef);
-      checkAdminProfile(admin);
-      if (audit.exists && (!verifiedAudit(audit, fields) || config.get("enabled") !== false)) {
-        throw new HttpsError("failed-precondition", "The pilot shutdown audit conflicts with its current state.");
-      }
-      if (!config.exists || config.get("enabled") === false) return result(false, audit.exists);
-      transaction.update(pilotConfigRef, {enabled: false});
-      writeAudit(transaction, auditRef, fields, uid);
-      return result(false);
-    });
-  }
+function pilotAuditFields(step, configDigest, cycleId) {
+  return {actionType: `${step}_routing_pilot`, targetType: "routing_config", targetId: "pilot",
+    configDigest, ...(cycleId && {cycleId})};
+}
 
-  await adminRef.get().then(checkAdminProfile);
+function pilotAuditRefs(cycleId) {
+  const prefix = cycleId === "v1" ? "routing_pilot_v1" : `routing_pilot_v2_${cycleId}`;
+  return pilotSteps.map((step) => db.doc(`adminLogs/${prefix}_${step}`));
+}
+
+function pilotConflict() {
+  return new HttpsError("failed-precondition", "The pilot cycle is stale, incomplete or conflicts with its audit.");
+}
+
+function approvedPilotScope() {
   const citizenUid = process.env.AUTHORITY_PILOT_CITIZEN_UID;
   const androidBuild = process.env.AUTHORITY_PILOT_ANDROID_BUILD;
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(citizenUid || "") || /^__.*__$/.test(citizenUid) ||
       !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(androidBuild || "")) {
     throw new HttpsError("failed-precondition", "The approved pilot account and build are not configured.");
   }
-  const citizen = await getAuth().getUser(citizenUid).catch((error) => {
+  return {citizenUids: [citizenUid], supportedBuilds: [androidBuild], stateCodes: ["selangor"], authorityIds: ["sepang"]};
+}
+
+async function requirePilotReadiness(transaction, scope) {
+  const [uid] = scope.citizenUids;
+  const [profile, privateRecord, publicRecord, category] = await transaction.getAll(
+    db.doc(`users/${uid}`), ...sepangRefs, sepangCategoryRef);
+  checkSepangBaseline([privateRecord, publicRecord]);
+  if (profile.get("role") !== "citizen" || profile.get("accountStatus") !== "active" ||
+      category.get("isActive") !== true || !sameDirectoryData(privateRecord.get("routing"), sepangPrivateRouting) ||
+      !sameDirectoryData(publicRecord.get("routing"), sepangPublicRouting)) {
+    throw new HttpsError("failed-precondition", "Pilot readiness requires the approved active Citizen, Sepang routing and category.");
+  }
+  const citizen = await getAuth().getUser(uid).catch((error) => {
     if (error.code === "auth/user-not-found") {
       throw new HttpsError("failed-precondition", "The approved Citizen account is unavailable.");
     }
@@ -278,42 +285,86 @@ async function changePilot(uid, data, step) {
   if (citizen.disabled || citizen.customClaims?.admin === true) {
     throw new HttpsError("failed-precondition", "The approved account must be an enabled Citizen.");
   }
-  const scope = {citizenUids: [citizenUid], supportedBuilds: [androidBuild], stateCodes: ["selangor"], authorityIds: ["sepang"]};
-  const configDigest = directoryDigest(scope);
-  const prepareRef = db.doc("adminLogs/routing_pilot_v1_prepare");
-  const disableRef = db.doc("adminLogs/routing_pilot_v1_disable");
+}
+
+async function changePilot(uid, data, step) {
+  const preparing = step === "prepare";
+  const key = preparing ? "previousCycleId" : "cycleId";
+  const requested = data[key];
+  if (!hasExactKeys(data, ["operation", key]) ||
+      !(preparing && (requested === null || requested === "v1") ||
+        typeof requested === "string" && pilotCyclePattern.test(requested))) {
+    throw new HttpsError("invalid-argument", "Supply the required pilot cycle identity and no additional fields.");
+  }
+
+  const nextCycleId = preparing ? randomUUID() : null;
   return db.runTransaction(async (transaction) => {
-    const refs = [adminRef, db.doc(`users/${citizenUid}`), pilotConfigRef, ...sepangRefs, sepangCategoryRef, prepareRef];
-    if (step === "enable") refs.push(auditRef, disableRef);
-    const [admin, profile, config, privateRecord, publicRecord, category, prepared, enabled, disabled] =
-      await transaction.getAll(...refs);
+    const [admin, config] = await transaction.getAll(db.doc(`users/${uid}`), pilotConfigRef);
     checkAdminProfile(admin);
-    const configEnabled = config.get("enabled");
-    const preparedFields = {...fields, actionType: "prepare_routing_pilot", configDigest};
-    if (config.exists || prepared.exists || enabled?.exists || disabled?.exists) {
-      if (!verifiedAudit(prepared, preparedFields) || typeof configEnabled !== "boolean" ||
-          !sameDirectoryData(config.data(), {...scope, enabled: configEnabled})) {
-        throw new HttpsError("failed-precondition", "The installed pilot configuration conflicts with the approved scope.");
-      }
-      if (step === "prepare") return result(configEnabled);
-      if (configEnabled && !disabled.exists && verifiedAudit(enabled, {...fields, configDigest})) return result(true);
-      if (configEnabled || enabled.exists || disabled.exists) {
-        throw new HttpsError("failed-precondition", "This pilot activation has already been used or conflicts with the audit.");
-      }
-    } else if (step === "enable") {
-      throw new HttpsError("failed-precondition", "Prepare the disabled pilot before enabling it.");
+    const current = config.exists ? config.get("cycleId") ?? "v1" : null;
+    if (current !== null && current !== "v1" && (typeof current !== "string" || !pilotCyclePattern.test(current))) {
+      throw pilotConflict();
     }
-    checkSepangBaseline([privateRecord, publicRecord]);
-    if (profile.get("role") !== "citizen" || profile.get("accountStatus") !== "active" ||
-        category.get("isActive") !== true || !sameDirectoryData(privateRecord.get("routing"), sepangPrivateRouting) ||
-        !sameDirectoryData(publicRecord.get("routing"), sepangPublicRouting)) {
-      throw new HttpsError("failed-precondition", "Pilot readiness requires the approved active Citizen, Sepang routing and category.");
+    const enabled = config.get("enabled");
+    if (config.exists && typeof enabled !== "boolean") throw pilotConflict();
+
+    if (preparing) {
+      const scope = approvedPilotScope();
+      const digest = directoryDigest(scope);
+      const [prepared, activated, disabled] = await transaction.getAll(...pilotAuditRefs(current ?? "v1"));
+      if (current === null) {
+        if (requested !== null || [prepared, activated, disabled].some((audit) => audit.exists)) throw pilotConflict();
+      } else if (current === "v1") {
+        if (requested !== "v1" || enabled || !sameDirectoryData(config.data(), {...scope, enabled: false}) ||
+            ![prepared, activated, disabled].every((audit, index) =>
+              verifiedAudit(audit, pilotAuditFields(pilotSteps[index], index === 2 ? undefined : digest)))) throw pilotConflict();
+      } else {
+        if (!sameDirectoryData(config.data(), {...scope, cycleId: current, enabled}) ||
+            !verifiedAudit(prepared, pilotAuditFields("prepare", digest, current))) throw pilotConflict();
+        if (prepared.get("previousCycleId") === requested) {
+          return {cycleId: current, enabled, auditId: prepared.id};
+        }
+        if (requested !== current || enabled || !verifiedAudit(disabled, pilotAuditFields("disable", digest, current))) {
+          throw pilotConflict();
+        }
+      }
+      await requirePilotReadiness(transaction, scope);
+      const [prepareRef] = pilotAuditRefs(nextCycleId);
+      transaction.set(pilotConfigRef, {...scope, cycleId: nextCycleId, enabled: false});
+      writeAudit(transaction, prepareRef,
+        {...pilotAuditFields("prepare", digest, nextCycleId), previousCycleId: requested}, uid);
+      return {cycleId: nextCycleId, enabled: false, auditId: prepareRef.id};
     }
-    const activating = step === "enable";
-    if (activating) transaction.update(pilotConfigRef, {enabled: true});
-    else transaction.create(pilotConfigRef, {...scope, enabled: false});
-    writeAudit(transaction, auditRef, {...fields, configDigest}, uid);
-    return result(activating);
+
+    if (requested !== current) throw pilotConflict();
+    const [prepared, activated, disabled] = await transaction.getAll(...pilotAuditRefs(current));
+    const digest = prepared.get("configDigest");
+    if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest) ||
+        !verifiedAudit(prepared, pilotAuditFields("prepare", digest, current))) throw pilotConflict();
+    const activationFields = pilotAuditFields("enable", digest, current);
+    const disableFields = pilotAuditFields("disable", digest, current);
+    if (step === "disable") {
+      if (disabled.exists) {
+        if (enabled || !verifiedAudit(disabled, disableFields)) throw pilotConflict();
+      } else {
+        transaction.update(pilotConfigRef, {enabled: false});
+        writeAudit(transaction, disabled.ref, disableFields, uid);
+      }
+      return {cycleId: current, enabled: false, auditId: disabled.id};
+    }
+
+    const scope = approvedPilotScope();
+    if (disabled.exists || digest !== directoryDigest(scope) ||
+        !sameDirectoryData(config.data(), {...scope, cycleId: current, enabled})) throw pilotConflict();
+    if (enabled) {
+      if (!verifiedAudit(activated, activationFields)) throw pilotConflict();
+    } else {
+      if (activated.exists) throw pilotConflict();
+      await requirePilotReadiness(transaction, scope);
+      transaction.update(pilotConfigRef, {enabled: true});
+      writeAudit(transaction, activated.ref, activationFields, uid);
+    }
+    return {cycleId: current, enabled: true, auditId: activated.id};
   });
 }
 
