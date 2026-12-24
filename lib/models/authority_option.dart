@@ -10,13 +10,51 @@ class AuthorityCoverage {
     this.status = AuthorityCoverageStatus.verified,
   });
 
-  factory AuthorityCoverage.fromJson(Map<String, dynamic> json) =>
-      AuthorityCoverage(
-        stateCodes: Set<String>.from(json['stateCodes'] as List),
-        districtCode: json['districtCode'] as String?,
-        jurisdictionCode: json['jurisdictionCode'] as String?,
-        status: AuthorityCoverageStatus.values.byName(json['status'] as String),
-      );
+  static const supportedStates = {
+    'perlis',
+    'kedah',
+    'penang',
+    'perak',
+    'selangor',
+    'negeri-sembilan',
+    'melaka',
+    'johor',
+    'pahang',
+    'terengganu',
+    'kelantan',
+    'kuala-lumpur',
+    'putrajaya',
+  };
+
+  static final _areaCode = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
+
+  factory AuthorityCoverage.fromJson(Map<Object?, Object?> json) {
+    final states = json['stateCodes'];
+    if (states is! List ||
+        states.isEmpty ||
+        states.any((state) => !supportedStates.contains(state))) {
+      throw const FormatException('Invalid authority coverage states.');
+    }
+    String? areaCode(String field) {
+      final value = json[field];
+      if (value == null) return null;
+      if (value is! String || !_areaCode.hasMatch(value)) {
+        throw FormatException('Invalid authority coverage $field.');
+      }
+      return value;
+    }
+
+    return AuthorityCoverage(
+      stateCodes: Set<String>.from(states),
+      districtCode: areaCode('districtCode'),
+      jurisdictionCode: areaCode('jurisdictionCode'),
+      status: switch (json['status']) {
+        'verified' => AuthorityCoverageStatus.verified,
+        'partial' => AuthorityCoverageStatus.partial,
+        _ => throw const FormatException('Invalid authority coverage status.'),
+      },
+    );
+  }
 
   final Set<String> stateCodes;
   final String? districtCode;
@@ -51,7 +89,7 @@ class AuthorityOption {
         ),
         coverage: [
           for (final entry in json['coverage'] as List? ?? [])
-            AuthorityCoverage.fromJson(entry as Map<String, dynamic>),
+            AuthorityCoverage.fromJson(entry as Map<Object?, Object?>),
         ],
         complaintEmail: json['complaintEmail'] as String?,
         emailVerified: json['emailVerificationStatus'] == 'verified',

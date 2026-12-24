@@ -1,12 +1,15 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:issue_report/models/authority_option.dart';
 import 'package:issue_report/models/issue.dart';
 import 'package:issue_report/screens/report_issue_page.dart';
+import 'package:issue_report/services/authority_matcher.dart';
+import 'package:issue_report/services/firebase_backend.dart';
 
 AuthorityOption council(String id, String name, String state, String area) =>
     AuthorityOption.fromPublicDirectory(id, {
@@ -28,6 +31,124 @@ AuthorityOption council(String id, String name, String state, String area) =>
     });
 
 void main() {
+  Map<String, dynamic> androidReadiness({List<Object?>? coverage}) {
+    const codec = StandardMessageCodec();
+    final decoded = codec.decodeMessage(
+      codec.encodeMessage({
+        'authorities': [
+          {
+            'id': 'sepang',
+            'authorityName': 'Majlis Perbandaran Sepang',
+            'isActive': true,
+            'routing': {
+              'emailEligible': true,
+              'role': 'primary',
+              'providerCode': null,
+              'categoryIds': ['infrastructure'],
+              'serviceCodes': ['municipal_streetlight'],
+              'serviceCategoryIds': {'municipal_streetlight': 'infrastructure'},
+              'coverage':
+                  coverage ??
+                  [
+                    {
+                      'stateCodes': ['selangor'],
+                      'jurisdictionCode': 'mps-sepang',
+                      'status': 'verified',
+                    },
+                    {
+                      'stateCodes': ['putrajaya'],
+                      'status': 'partial',
+                    },
+                  ],
+            },
+          },
+        ],
+        'categories': {'infrastructure': 'Infrastructure'},
+      }),
+    );
+    // FlutterFire 5.8.2 only converts the outer map after the codec round trip.
+    return Map<String, dynamic>.from(decoded as Map);
+  }
+
+  test('Android callable codec preserves verified and partial coverage', () {
+    final data = androidReadiness();
+    final row = (data['authorities'] as List).single as Map;
+    final coverage = ((row['routing'] as Map)['coverage'] as List).first;
+    expect(coverage, isA<Map<Object?, Object?>>());
+    expect(coverage, isNot(isA<Map<String, dynamic>>()));
+    final pilot = FirebaseBackend.decodeRoutingReadiness(data)!;
+    final authority = pilot.authorities.single;
+    expect(pilot.categories, {'infrastructure': 'Infrastructure'});
+    expect(authority.hasEligibleEmail, isTrue);
+    expect(authority.coverage.first.districtCode, isNull);
+    expect(authority.coverage.last.jurisdictionCode, isNull);
+    final matcher = AuthorityMatcher(pilot.authorities);
+    AuthorityMatch match(String state, [String? jurisdiction]) => matcher.match(
+      location: RoutingLocation(
+        stateCode: state,
+        jurisdictionCode: jurisdiction,
+      ),
+      categoryId: 'infrastructure',
+      serviceCode: 'municipal_streetlight',
+    );
+    expect(match('selangor', 'mps-sepang').primary, [authority]);
+    expect(match('selangor', 'another-council').primary, isEmpty);
+    expect(match('selangor').fallback, RoutingFallback.confirmLocation);
+    expect(match('putrajaya').fallback, RoutingFallback.confirmCoverage);
+    expect(match('putrajaya').primary, isEmpty);
+    expect(match('johor').fallback, RoutingFallback.noVerifiedMatch);
+    expect(match('johor').retainSelection('sepang'), isNull);
+    expect(match('selangor', 'mps-sepang').retainSelection('sepang'), 'sepang');
+  });
+
+  test('invalid coverage fails readiness without broadening authority scope', () {
+    for (final invalid in <Object?>[
+      'not a map',
+      {
+        'stateCodes': ['selangor', 'sabah'],
+        'status': 'verified',
+      },
+      {
+        'stateCodes': ['selangor', 1],
+        'status': 'verified',
+      },
+      {'stateCodes': [], 'status': 'verified'},
+      {'stateCodes': 'selangor', 'status': 'verified'},
+      {
+        'stateCodes': ['selangor'],
+        'status': 'unknown',
+      },
+      {
+        'stateCodes': ['selangor'],
+        'status': 'verified',
+        'districtCode': 1,
+      },
+      {
+        'stateCodes': ['selangor'],
+        'status': 'verified',
+        'jurisdictionCode': '',
+      },
+      {
+        'stateCodes': ['selangor'],
+      },
+    ]) {
+      expect(
+        FirebaseBackend.decodeRoutingReadiness(
+          androidReadiness(coverage: [invalid]),
+        ),
+        isNull,
+        reason: '$invalid must not broaden readiness',
+      );
+    }
+    // The same empty readiness response is used for unsupported builds and users.
+    expect(FirebaseBackend.decodeRoutingReadiness({'authorities': []}), isNull);
+    expect(FirebaseBackend.decodeRoutingReadiness({}), isNull);
+    expect(
+      FirebaseBackend.decodeRoutingReadiness(androidReadiness(coverage: [])),
+      isNull,
+    );
+  });
+
   final sepang = council(
     'sepang',
     'Majlis Perbandaran Sepang',
@@ -55,6 +176,7 @@ void main() {
     Future<LatLng?> Function(LatLng?)? pickLocation,
     Future<List<Placemark>> Function(double, double)? lookupAddress,
     bool stubAi = false,
+    bool pilotOnly = false,
     Future<void> Function(Issue)? onSubmit,
   }) async {
     tester.view.physicalSize = const Size(1080, 2350);
@@ -68,7 +190,10 @@ void main() {
             {'infrastructure': 'Infrastructure', 'sanitation': 'Sanitation'},
             <String, String>{},
           ],
-          loadRoutingAuthorities: () async => [sepang, putrajaya],
+          loadRoutingAuthorities: () async => [
+            sepang,
+            if (!pilotOnly) putrajaya,
+          ],
           pickLocation: pickLocation,
           lookupAddress: lookupAddress,
           onSubmit:
@@ -91,6 +216,52 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'valid no-match keeps routed form and restores eligible options',
+    (tester) async {
+      var picks = 0;
+      await openReport(
+        tester,
+        pilotOnly: true,
+        pickLocation: (_) async => switch (picks++) {
+          0 || 2 => const LatLng(2.92, 101.65),
+          _ => const LatLng(2.93, 101.69),
+        },
+        lookupAddress: (latitude, _) async => [
+          if (latitude == 2.92)
+            const Placemark(
+              locality: 'Cyberjaya',
+              administrativeArea: 'Selangor',
+            )
+          else
+            const Placemark(
+              locality: 'Putrajaya',
+              administrativeArea: 'Putrajaya',
+            ),
+        ],
+      );
+      await tester.enterText(find.byType(TextFormField).first, 'Unsaved title');
+      await choose(tester, 'Category', 'Infrastructure');
+      await tester.tap(find.text('Pin on map'));
+      await tester.pumpAndSettle();
+      await choose(tester, 'Service type', 'Municipal streetlight');
+      await choose(tester, selector, sepang.name);
+      await tester.tap(find.textContaining('Change pin'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('No verified email-eligible organization matches.'),
+        findsOneWidget,
+      );
+      expect(find.text('Municipal Council'), findsNothing);
+      expect(find.text(sepang.name), findsNothing);
+      expect(find.text('Unsaved title'), findsOneWidget);
+      await tester.tap(find.textContaining('Change pin'));
+      await tester.pumpAndSettle();
+      await choose(tester, selector, sepang.name);
+      expect(find.text(sepang.name), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'pin matches Cyberjaya, cancellation retains selection, new area clears it',

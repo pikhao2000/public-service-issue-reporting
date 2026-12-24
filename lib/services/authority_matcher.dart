@@ -66,21 +66,7 @@ class AuthorityMatch {
 class AuthorityMatcher {
   const AuthorityMatcher(this.authorities, {this.localityMappings = const []});
 
-  static const supportedStates = {
-    'perlis',
-    'kedah',
-    'penang',
-    'perak',
-    'selangor',
-    'negeri-sembilan',
-    'melaka',
-    'johor',
-    'pahang',
-    'terengganu',
-    'kelantan',
-    'kuala-lumpur',
-    'putrajaya',
-  };
+  static const supportedStates = AuthorityCoverage.supportedStates;
 
   final List<AuthorityOption> authorities;
   final List<LocalityJurisdiction> localityMappings;

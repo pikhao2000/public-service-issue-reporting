@@ -29,17 +29,32 @@ class FirebaseBackend {
             'action': 'routingReadiness',
             'routingBuild': _routingBuild,
           });
+      return decodeRoutingReadiness(response.data);
+    } on Exception {
+      return null;
+    } on TypeError {
+      return null;
+    } on ArgumentError {
+      return null;
+    }
+  }
+
+  // Readiness decides which form opens. A later no-match stays in the routing form.
+  static ({List<AuthorityOption> authorities, Map<String, String> categories})?
+  decodeRoutingReadiness(Map<Object?, Object?> data) {
+    try {
       final authorities = [
-        for (final raw in response.data['authorities'] as List)
+        for (final raw in data['authorities'] as List)
           AuthorityOption.fromPublicDirectory(
             raw['id'] as String,
             Map<String, dynamic>.from(raw as Map),
           ),
       ];
       final categories = Map<String, String>.from(
-        response.data['categories'] as Map? ?? {},
+        data['categories'] as Map? ?? {},
       );
       if (categories.isEmpty ||
+          authorities.any((authority) => authority.coverage.isEmpty) ||
           !authorities.any(
             (authority) =>
                 authority.isActive &&
@@ -50,7 +65,7 @@ class FirebaseBackend {
         return null;
       }
       return (authorities: authorities, categories: categories);
-    } on Exception {
+    } on FormatException {
       return null;
     } on TypeError {
       return null;
