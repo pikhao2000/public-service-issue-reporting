@@ -186,6 +186,12 @@ async function main() {
   routedWrite.update.fields.routing = {mapValue:{fields:fields(selection)}};
   assert.equal((await commit(citizen,[routedWrite])).status,403);
   assert.equal((await commit(citizen,[legacyWrite])).status,200);
+  await db.doc("publicAuthorities/routing-only-fixture").set({isActive:false, authorityName:"Routing-only fixture"});
+  const bypass = structuredClone(legacyWrite);
+  bypass.update.name = `${root}/issues/${randomUUID()}`;
+  bypass.update.fields.authorityId = {stringValue:"routing-only-fixture"};
+  bypass.update.fields.authorityName = {stringValue:"Routing-only fixture"};
+  assert.equal((await commit(citizen,[bypass])).status,403);
   if (process.env.FYP_TEST_ROUTING_RULES === "true") {
     const publicAuthority = db.doc("publicAuthorities/sepang");
     const nextLegacyWrite = () => {

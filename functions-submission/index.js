@@ -77,6 +77,10 @@ const routingStates = new Set([
 
 const pilotRef = db.doc("routingConfig/pilot");
 
+function routingAvailable(authority) {
+  return authority.get("isActive") === true || authority.get("routingAvailable") === true;
+}
+
 function activePilot(config, uid, build) {
   return config?.enabled === true && typeof build === "string"
     && Array.isArray(config.supportedBuilds) && config.supportedBuilds.includes(build)
@@ -117,7 +121,7 @@ async function readPilot(uid, request, build) {
     for (const record of records) {
       const routing = record.get("routing");
       const name = record.get("authorityName");
-      if (record.get("isActive") !== true || typeof name !== "string" || !name.trim()
+      if (!routingAvailable(record) || typeof name !== "string" || !name.trim()
           || !eligibleEmail(routing, record.get("complaintEmail"))
           || !["primary", "escalation"].includes(routing.role)) continue;
       const coverage = (Array.isArray(routing.coverage) ? routing.coverage : [])
@@ -249,13 +253,15 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
       db.collection("categories").doc(categoryId),
     );
     const recipientEmail = authority.get("complaintEmail");
-    if (authority.get("isActive") !== true || typeof recipientEmail !== "string"
+    const available = routing ? routingAvailable(authority) : authority.get("isActive") === true;
+    if (!available || typeof recipientEmail !== "string"
         || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)
         || category.get("isActive") !== true) {
       throw new HttpsError("failed-precondition", "Choose an active authority and category.");
     }
     validateRouting(routing, authority, categoryId, recipientEmail);
-    if (routing && (process.env.FUNCTIONS_EMULATOR !== "true" || data.routingBuild != null)) {
+    if (routing && (authority.get("isActive") !== true ||
+        process.env.FUNCTIONS_EMULATOR !== "true" || data.routingBuild != null)) {
       const config = (await transaction.get(pilotRef)).data();
       if (!activePilot(config, uid, data.routingBuild) || !config.authorityIds.includes(authorityId)
           || !config.stateCodes.includes(routing.stateCode)) {

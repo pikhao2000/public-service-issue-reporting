@@ -307,6 +307,10 @@ void main() {
       jurisdictionCode: 'mbpp',
     );
     expect(
+      ids(route('municipal_streetlight', location: penangIsland).primary),
+      ['mbpp'],
+    );
+    expect(
       ids(
         route('waste', location: penangIsland, category: 'sanitation').primary,
       ),
@@ -322,6 +326,13 @@ void main() {
       isNull,
     );
     expect(route('electricity_supply').retainSelection('sepang'), isNull);
+  });
+
+  test('SADA water service matches Kedah and is excluded outside Kedah', () {
+    const kedah = RoutingLocation(stateCode: 'kedah');
+    const penang = RoutingLocation(stateCode: 'penang');
+    expect(ids(route('water_supply', location: kedah).primary), ['sada']);
+    expect(ids(route('water_supply', location: penang).primary), ['pbapp']);
   });
 
   test(

@@ -192,6 +192,101 @@ async function verifySepangPilot(admin, citizen) {
   const afterPilot = await db.getAll(...refs, enrichmentAudit);
   assert(afterPilot.every((snapshot, index) => snapshot.updateTime.isEqual(completed[index].updateTime)));
   console.log("Sepang and pilot emulator checks passed: exact projections, conflicts, authorization, scoping, audit uniqueness and rollback.");
+
+  if (!process.env.FYP_AUTHORITY_TEST_PLAN) return;
+  const prepareExpanded = {operation: "prepareMultiAuthorityRoutingPilot", previousCycleId: next.cycleId};
+  const ids = ["mbpp", "tnb", "unifi", "sada"];
+  const privateRefs = ids.map(id => db.doc(`authorities/${id}`));
+  const publicRefs = ids.map(id => db.doc(`publicAuthorities/${id}`));
+  const importRefs = ids.map(id => db.doc(`adminLogs/authority_import_v1_${id}`));
+  const originals = await db.getAll(...privateRefs, ...publicRefs, ...importRefs);
+  await checkStatus(save(null, prepareExpanded), 401);
+  await checkStatus(save(citizen.token, prepareExpanded), 403);
+  await checkStatus(save(inactive.token, prepareExpanded), 403);
+  await checkStatus(call({...prepareExpanded, authorityIds: ["*"]}), 400);
+  await publicRefs[0].update({authorityName: "Changed fixture"});
+  await checkStatus(call(prepareExpanded), 400);
+  await publicRefs[0].set(originals[4].data());
+  const unchangedPublicAndAudits = await db.getAll(...publicRefs, ...importRefs);
+  const expanded = await checkStatus(call(prepareExpanded), 200);
+  assert.deepEqual(await checkStatus(call(prepareExpanded), 200), expanded);
+  await checkStatus(call({...prepare, previousCycleId: next.cycleId}), 400);
+  assert.deepEqual(await ready(pilot, approvedBuild), []);
+  const expandedEnable = {...enable, cycleId: expanded.cycleId};
+  const expandedDisable = {...disable, cycleId: expanded.cycleId};
+  const sanitation = db.doc("categories/sanitation");
+  await sanitation.update({isActive: false});
+  await checkStatus(call(expandedEnable), 400);
+  assert((await db.getAll(...privateRefs)).every(doc => doc.get("routingAvailable") === undefined));
+  await sanitation.update({isActive: true});
+  const activated = await checkStatus(call(expandedEnable), 200);
+  assert.deepEqual(await checkStatus(call(expandedEnable), 200), activated);
+  assert.deepEqual(await ready(citizen, approvedBuild), []);
+  assert.deepEqual(await ready(pilot, "old-build"), []);
+  const available = await ready(pilot, approvedBuild);
+  assert.deepEqual(available.map(entry => entry.id).sort(), ["sepang", ...ids].sort());
+  assert(available.every(entry => !entry.complaintEmail && !entry.routing.verificationSource));
+  assert.deepEqual(available.find(entry => entry.id === "mbpp").routing.categoryIds.sort(), ["infrastructure", "sanitation"]);
+
+  const root = `projects/${project}/databases/(default)/documents`;
+  const api = `http://${dbHost}/v1/${root}`;
+  const clientHeaders = {authorization: `Bearer ${pilot.token}`, "content-type": "application/json"};
+  const query = await fetch(`${api}:runQuery`, {method: "POST", headers: clientHeaders, body: JSON.stringify({
+    structuredQuery: {from: [{collectionId: "publicAuthorities"}], where: {fieldFilter: {
+      field: {fieldPath: "isActive"}, op: "EQUAL", value: {booleanValue: true},
+    }}},
+  })});
+  assert.equal(query.status, 200);
+  const legacyIds = (await query.json()).filter(row => row.document).map(row => row.document.name.split("/").at(-1));
+  assert(legacyIds.includes("sepang") && ids.every(id => !legacyIds.includes(id)));
+  for (const target of ["authorities/mbpp", "publicAuthorities/mbpp", "routingConfig/pilot"]) {
+    const response = await fetch(`${api}/${target}?updateMask.fieldPaths=routingAvailable`, {
+      method: "PATCH", headers: clientHeaders,
+      body: JSON.stringify({fields: {routingAvailable: {booleanValue: true}}}),
+    });
+    assert.equal(response.status, 403);
+  }
+  const mbpp = originals[0].data();
+  await checkStatus(call({...mbpp, authorityId: "mbpp", isActive: true}), 400);
+  const submit = async (payload, status) => {
+    const response = await fetch(`http://${functionsHost}/${project}/us-central1/submitIssue`, {
+      method: "POST", headers: clientHeaders, body: JSON.stringify({data: payload}),
+    });
+    assert.equal(response.status, status, JSON.stringify(await response.json()));
+  };
+  const issueId = randomUUID();
+  const draft = {requestId: issueId, authorityId: "mbpp", categoryId: "sanitation", title: "Local routing test",
+    description: "Emulator fixture", address: "Local test address", location: {latitude: 5.4, longitude: 100.3}};
+  const routed = {...draft, routingBuild: approvedBuild, routing: {stateCode: "penang", jurisdictionCode: "mbpp",
+    serviceCode: "waste", role: "primary"}};
+  await submit({...draft, authorityId: "sepang", categoryId: "infrastructure", requestId: randomUUID()}, 200);
+  await submit(draft, 400);
+  await submit({...routed, routingBuild: undefined}, 400);
+  await submit({...routed, routing: {...routed.routing, stateCode: "selangor"}}, 400);
+  await submit(routed, 200);
+  const mail = await db.doc(`issues/${issueId}`).collection("emailLogs").doc("attempt-1").get();
+  assert.equal(mail.get("recipientEmail"), originals[0].get("complaintEmail"));
+  assert.equal(mail.get("deliveryStatus"), "queued");
+  assert.equal((await db.doc(`issues/${issueId}`).get()).get("authorityId"), "mbpp");
+  await privateRefs[0].update({routingAvailable: false});
+  assert(!(await ready(pilot, approvedBuild)).some(entry => entry.id === "mbpp"));
+  await submit({...routed, requestId: randomUUID()}, 400);
+  await sanitation.update({isActive: false});
+  const rolledBack = await checkStatus(call(expandedDisable), 200);
+  assert.deepEqual(await checkStatus(call(expandedDisable), 200), rolledBack);
+  assert.deepEqual(await ready(pilot, approvedBuild), []);
+  await submit(routed, 200);
+  assert.equal((await db.doc(`issues/${issueId}`).collection("emailLogs").get()).size, 1);
+  await submit({...routed, authorityId: "tnb", requestId: randomUUID()}, 400);
+  const after = await db.getAll(...privateRefs, ...publicRefs, ...importRefs);
+  for (const [index, record] of after.slice(0, 4).entries()) {
+    assert.deepEqual(record.data(), {...originals[index].data(), routingAvailable: false});
+  }
+  assert(after.slice(4).every((record, index) => record.updateTime.isEqual(unchangedPublicAndAudits[index].updateTime)));
+  const finalAudits = await db.collection("adminLogs").where("targetId", "==", "pilot").get();
+  assert.deepEqual(finalAudits.docs.map(audit => audit.id).sort(),
+    [...expectedAuditIds, expanded.auditId, activated.auditId, rolledBack.auditId].sort());
+  console.log("Expanded pilot checks passed: audited scope, legacy isolation, routed validation, safe retry and rollback.");
 }
 
 async function save(token, data) {

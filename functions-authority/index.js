@@ -237,7 +237,11 @@ async function enrichSepang(uid, data) {
 
 const pilotOperations = new Map([
   ["prepareRoutingPilot", "prepare"], ["enableRoutingPilot", "enable"], ["disableRoutingPilot", "disable"],
+  ["prepareMultiAuthorityRoutingPilot", "prepare"],
 ]);
+
+const routingOnlyIds = ["mbpp", "tnb", "unifi", "sada"];
+const expandedPilotStates = ["selangor", "penang", "kedah"];
 
 const pilotCyclePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const pilotSteps = ["prepare", "enable", "disable"];
@@ -256,14 +260,47 @@ function pilotConflict() {
   return new HttpsError("failed-precondition", "The pilot cycle is stale, incomplete or conflicts with its audit.");
 }
 
-function approvedPilotScope() {
+function approvedPilotScope(expanded = false) {
   const citizenUid = process.env.AUTHORITY_PILOT_CITIZEN_UID;
   const androidBuild = process.env.AUTHORITY_PILOT_ANDROID_BUILD;
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(citizenUid || "") || /^__.*__$/.test(citizenUid) ||
       !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(androidBuild || "")) {
     throw new HttpsError("failed-precondition", "The approved pilot account and build are not configured.");
   }
-  return {citizenUids: [citizenUid], supportedBuilds: [androidBuild], stateCodes: ["selangor"], authorityIds: ["sepang"]};
+  return {citizenUids: [citizenUid], supportedBuilds: [androidBuild],
+    stateCodes: expanded ? expandedPilotStates : ["selangor"],
+    authorityIds: expanded ? ["sepang", ...routingOnlyIds] : ["sepang"]};
+}
+
+function recordedPilotScope(config) {
+  const {cycleId, enabled, ...scope} = config.data();
+  return scope;
+}
+
+function importedPrivateFields(record) {
+  const {routingAvailable, ...imported} = record;
+  return imported;
+}
+
+async function requireExpandedReadiness(transaction) {
+  const rows = await transaction.getAll(
+    db.doc("categories/sanitation"),
+    ...routingOnlyIds.flatMap(id =>
+      [db.doc(`authorities/${id}`), db.doc(`publicAuthorities/${id}`), db.doc(`adminLogs/authority_import_v1_${id}`)]),
+  );
+  if (rows[0].get("isActive") !== true) {
+    throw new HttpsError("failed-precondition", "The Sanitation category must be active.");
+  }
+  for (let index = 0; index < routingOnlyIds.length; index++) {
+    const [privateRecord, publicRecord, audit] = rows.slice(1 + index * 3, 4 + index * 3);
+    const id = routingOnlyIds[index];
+    if (privateRecord.get("isActive") !== false || publicRecord.get("isActive") !== false ||
+        ![undefined, false].includes(privateRecord.get("routingAvailable")) ||
+        !verifiedAudit(audit, {actionType: "save_authority", targetType: "authority", targetId: id,
+          importDigest: directoryDigest([importedPrivateFields(privateRecord.data()), publicRecord.data()])})) {
+      throw new HttpsError("failed-precondition", `The inactive directory pair for ${id} must match its approved import.`);
+    }
+  }
 }
 
 async function requirePilotReadiness(transaction, scope) {
@@ -285,6 +322,7 @@ async function requirePilotReadiness(transaction, scope) {
   if (citizen.disabled || citizen.customClaims?.admin === true) {
     throw new HttpsError("failed-precondition", "The approved account must be an enabled Citizen.");
   }
+  if (scope.authorityIds.length > 1) await requireExpandedReadiness(transaction);
 }
 
 async function changePilot(uid, data, step) {
@@ -309,22 +347,26 @@ async function changePilot(uid, data, step) {
     if (config.exists && typeof enabled !== "boolean") throw pilotConflict();
 
     if (preparing) {
-      const scope = approvedPilotScope();
+      const scope = approvedPilotScope(data.operation === "prepareMultiAuthorityRoutingPilot");
       const digest = directoryDigest(scope);
       const [prepared, activated, disabled] = await transaction.getAll(...pilotAuditRefs(current ?? "v1"));
       if (current === null) {
         if (requested !== null || [prepared, activated, disabled].some((audit) => audit.exists)) throw pilotConflict();
       } else if (current === "v1") {
-        if (requested !== "v1" || enabled || !sameDirectoryData(config.data(), {...scope, enabled: false}) ||
+        const previousScope = approvedPilotScope();
+        const previousDigest = directoryDigest(previousScope);
+        if (requested !== "v1" || enabled || !sameDirectoryData(config.data(), {...previousScope, enabled: false}) ||
             ![prepared, activated, disabled].every((audit, index) =>
-              verifiedAudit(audit, pilotAuditFields(pilotSteps[index], index === 2 ? undefined : digest)))) throw pilotConflict();
+              verifiedAudit(audit, pilotAuditFields(pilotSteps[index], index === 2 ? undefined : previousDigest)))) throw pilotConflict();
       } else {
-        if (!sameDirectoryData(config.data(), {...scope, cycleId: current, enabled}) ||
-            !verifiedAudit(prepared, pilotAuditFields("prepare", digest, current))) throw pilotConflict();
+        const previousScope = recordedPilotScope(config);
+        const previousDigest = directoryDigest(previousScope);
+        if (!verifiedAudit(prepared, pilotAuditFields("prepare", previousDigest, current))) throw pilotConflict();
         if (prepared.get("previousCycleId") === requested) {
+          if (digest !== previousDigest) throw pilotConflict();
           return {cycleId: current, enabled, auditId: prepared.id};
         }
-        if (requested !== current || enabled || !verifiedAudit(disabled, pilotAuditFields("disable", digest, current))) {
+        if (requested !== current || enabled || !verifiedAudit(disabled, pilotAuditFields("disable", previousDigest, current))) {
           throw pilotConflict();
         }
       }
@@ -347,13 +389,22 @@ async function changePilot(uid, data, step) {
       if (disabled.exists) {
         if (enabled || !verifiedAudit(disabled, disableFields)) throw pilotConflict();
       } else {
+        const scope = recordedPilotScope(config);
+        if (directoryDigest(scope) !== digest) throw pilotConflict();
+        if (sameDirectoryData(scope.authorityIds, ["sepang", ...routingOnlyIds])) {
+          const records = await transaction.getAll(...routingOnlyIds.map(id => db.doc(`authorities/${id}`)));
+          for (const record of records) {
+            if (record.get("routingAvailable") === true) transaction.update(record.ref, {routingAvailable: false});
+          }
+        }
         transaction.update(pilotConfigRef, {enabled: false});
         writeAudit(transaction, disabled.ref, disableFields, uid);
       }
       return {cycleId: current, enabled: false, auditId: disabled.id};
     }
 
-    const scope = approvedPilotScope();
+    const expanded = sameDirectoryData(config.get("authorityIds"), ["sepang", ...routingOnlyIds]);
+    const scope = approvedPilotScope(expanded);
     if (disabled.exists || digest !== directoryDigest(scope) ||
         !sameDirectoryData(config.data(), {...scope, cycleId: current, enabled})) throw pilotConflict();
     if (enabled) {
@@ -361,6 +412,9 @@ async function changePilot(uid, data, step) {
     } else {
       if (activated.exists) throw pilotConflict();
       await requirePilotReadiness(transaction, scope);
+      if (expanded) {
+        for (const id of routingOnlyIds) transaction.update(db.doc(`authorities/${id}`), {routingAvailable: true});
+      }
       transaction.update(pilotConfigRef, {enabled: true});
       writeAudit(transaction, activated.ref, activationFields, uid);
     }
@@ -411,7 +465,7 @@ async function importAuthority({uid, id, data, directory, routing, complaintEmai
       throw new HttpsError("already-exists", "The authority import audit conflicts with this request.");
     }
     if (existingPrivate.exists) {
-      if (audit.exists && canonicalDirectoryJson(existingPrivate.data()) === normalizedPrivate &&
+      if (audit.exists && canonicalDirectoryJson(importedPrivateFields(existingPrivate.data())) === normalizedPrivate &&
           canonicalDirectoryJson(existingPublic.data()) === normalizedPublic) return result;
       throw new HttpsError("already-exists", "The authority ID is already in use or has changed since import.");
     }
@@ -433,6 +487,9 @@ exports.saveAuthority = onCall({minInstances: 0, maxInstances: 1}, async (reques
   if (data.operation === "enrichSepangRouting") return enrichSepang(uid, data);
   const pilotStep = pilotOperations.get(data.operation);
   if (pilotStep) return changePilot(uid, data, pilotStep);
+  if (Object.hasOwn(data, "routingAvailable")) {
+    throw new HttpsError("invalid-argument", "Routing availability is managed by the pilot lifecycle.");
+  }
   const id = documentId(data.authorityId, "authority ID");
   const authorityName = requiredText(data.authorityName, "authority name", 160);
   const shortName = requiredText(data.shortName, "abbreviation", 32);
@@ -457,6 +514,9 @@ exports.saveAuthority = onCall({minInstances: 0, maxInstances: 1}, async (reques
   await db.runTransaction(async (transaction) => {
     checkAdminProfile(await transaction.get(db.collection("users").doc(uid)));
     const previous = await transaction.get(privateRef);
+    if (routingOnlyIds.includes(id) && (directory.isActive || previous.get("routingAvailable") === true)) {
+      throw new HttpsError("failed-precondition", "This authority is routing-only. Disable its routing pilot before editing it.");
+    }
     if (routing) {
       const categories = await transaction.getAll(
         ...routing.publicRouting.categoryIds.map((id) => db.collection("categories").doc(id)));
