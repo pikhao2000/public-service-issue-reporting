@@ -1,5 +1,6 @@
 const { createHash } = require("node:crypto");
 const { initializeApp } = require("firebase-admin/app");
+const { getAuth } = require("firebase-admin/auth");
 const { FieldValue, getFirestore } = require("firebase-admin/firestore");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 
@@ -149,6 +150,173 @@ function canonicalDirectoryJson(value) {
   return JSON.stringify(value);
 }
 
+const sepangPublicRouting = {
+  organizationType: "municipal_council",
+  categoryIds: ["infrastructure"],
+  serviceCodes: ["municipal_streetlight", "municipal_road", "public_facility"],
+  serviceCategoryIds: {
+    municipal_streetlight: "infrastructure", municipal_road: "infrastructure", public_facility: "infrastructure",
+  },
+  role: "primary", providerCode: null, emailEligible: true,
+  coverage: [{stateCodes: ["selangor"], districtCode: null, jurisdictionCode: "mps-sepang", status: "verified"}],
+};
+const sepangPrivateRouting = {
+  ...sepangPublicRouting,
+  emailVerificationStatus: "verified",
+  verificationSource: "https://www.mpsepang.gov.my/jabatan-pengurusan/",
+  lastVerified: "2026-12-23",
+};
+const sepangBaselineDigests = [
+  "dafac0b89fe324d373b49720d63ed809b75c720d484d47d701cb503792b4b11c",
+  "a64d2cc6e2e12efb115032dc938dd53c3e19c73472c157a619a2d1e225220424",
+];
+const sepangRefs = [db.doc("authorities/sepang"), db.doc("publicAuthorities/sepang")];
+const sepangCategoryRef = db.doc("categories/infrastructure");
+const pilotConfigRef = db.doc("routingConfig/pilot");
+
+function hasExactKeys(data, keys) {
+  return Object.keys(data).length === keys.length && keys.every((key) => Object.hasOwn(data, key));
+}
+
+function sameDirectoryData(actual, expected) {
+  return canonicalDirectoryJson(actual) === canonicalDirectoryJson(expected);
+}
+
+function directoryDigest(value) {
+  return createHash("sha256").update(canonicalDirectoryJson(value)).digest("hex");
+}
+
+function checkSepangBaseline(records) {
+  if (records.some((record, index) => {
+    if (!record.exists) return true;
+    const {routing, ...baseline} = record.data();
+    return directoryDigest(baseline) !== sepangBaselineDigests[index];
+  })) {
+    throw new HttpsError("failed-precondition", "The Sepang directory pair differs from the approved baseline.");
+  }
+}
+
+function verifiedAudit(snapshot, fields) {
+  return snapshot.exists && typeof snapshot.get("adminId") === "string" && Boolean(snapshot.get("createdAt")) &&
+    Object.entries(fields).every(([key, value]) => snapshot.get(key) === value);
+}
+
+function writeAudit(transaction, ref, fields, uid) {
+  transaction.create(ref, {...fields, adminId: uid, createdAt: FieldValue.serverTimestamp()});
+}
+
+async function enrichSepang(uid, data) {
+  if (!hasExactKeys(data, ["operation", "authorityId"]) || data.authorityId !== "sepang") {
+    throw new HttpsError("invalid-argument", "Only the approved Sepang routing update is supported.");
+  }
+  const ref = db.doc("adminLogs/authority_sepang_routing_v1");
+  const fields = {actionType: "enrich_authority_routing", targetType: "authority", targetId: "sepang",
+    routingDigest: directoryDigest([sepangPrivateRouting, sepangPublicRouting])};
+  const result = {authorityId: "sepang", auditId: ref.id};
+  return db.runTransaction(async (transaction) => {
+    const [admin, privateRecord, publicRecord, category, audit] = await transaction.getAll(
+      db.doc(`users/${uid}`), ...sepangRefs, sepangCategoryRef, ref);
+    checkAdminProfile(admin);
+    checkSepangBaseline([privateRecord, publicRecord]);
+    const privateExisting = privateRecord.get("routing");
+    const publicExisting = publicRecord.get("routing");
+    if (audit.exists) {
+      if (verifiedAudit(audit, fields) && sameDirectoryData(privateExisting, sepangPrivateRouting) &&
+          sameDirectoryData(publicExisting, sepangPublicRouting)) return result;
+      throw new HttpsError("already-exists", "The Sepang routing audit or directory pair conflicts.");
+    }
+    if (privateExisting !== undefined || publicExisting !== undefined || category.get("isActive") !== true) {
+      throw new HttpsError("failed-precondition", "Sepang has existing routing or its category is unavailable.");
+    }
+    transaction.update(sepangRefs[0], {routing: sepangPrivateRouting});
+    transaction.update(sepangRefs[1], {routing: sepangPublicRouting});
+    writeAudit(transaction, ref, fields, uid);
+    return result;
+  });
+}
+
+const pilotOperations = new Map([
+  ["prepareRoutingPilot", "prepare"], ["enableRoutingPilot", "enable"], ["disableRoutingPilot", "disable"],
+]);
+
+async function changePilot(uid, data, step) {
+  if (!hasExactKeys(data, ["operation"])) {
+    throw new HttpsError("invalid-argument", "Pilot operations use the preset scope.");
+  }
+  const adminRef = db.doc(`users/${uid}`);
+  const auditRef = db.doc(`adminLogs/routing_pilot_v1_${step}`);
+  const fields = {actionType: `${step}_routing_pilot`, targetType: "routing_config", targetId: "pilot"};
+  const result = (enabled, audited = true) => ({enabled, auditId: audited ? auditRef.id : null});
+
+  if (step === "disable") {
+    return db.runTransaction(async (transaction) => {
+      const [admin, config, audit] = await transaction.getAll(adminRef, pilotConfigRef, auditRef);
+      checkAdminProfile(admin);
+      if (audit.exists && (!verifiedAudit(audit, fields) || config.get("enabled") !== false)) {
+        throw new HttpsError("failed-precondition", "The pilot shutdown audit conflicts with its current state.");
+      }
+      if (!config.exists || config.get("enabled") === false) return result(false, audit.exists);
+      transaction.update(pilotConfigRef, {enabled: false});
+      writeAudit(transaction, auditRef, fields, uid);
+      return result(false);
+    });
+  }
+
+  await adminRef.get().then(checkAdminProfile);
+  const citizenUid = process.env.AUTHORITY_PILOT_CITIZEN_UID;
+  const androidBuild = process.env.AUTHORITY_PILOT_ANDROID_BUILD;
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(citizenUid || "") || /^__.*__$/.test(citizenUid) ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(androidBuild || "")) {
+    throw new HttpsError("failed-precondition", "The approved pilot account and build are not configured.");
+  }
+  const citizen = await getAuth().getUser(citizenUid).catch((error) => {
+    if (error.code === "auth/user-not-found") {
+      throw new HttpsError("failed-precondition", "The approved Citizen account is unavailable.");
+    }
+    throw error;
+  });
+  if (citizen.disabled || citizen.customClaims?.admin === true) {
+    throw new HttpsError("failed-precondition", "The approved account must be an enabled Citizen.");
+  }
+  const scope = {citizenUids: [citizenUid], supportedBuilds: [androidBuild], stateCodes: ["selangor"], authorityIds: ["sepang"]};
+  const configDigest = directoryDigest(scope);
+  const prepareRef = db.doc("adminLogs/routing_pilot_v1_prepare");
+  const disableRef = db.doc("adminLogs/routing_pilot_v1_disable");
+  return db.runTransaction(async (transaction) => {
+    const refs = [adminRef, db.doc(`users/${citizenUid}`), pilotConfigRef, ...sepangRefs, sepangCategoryRef, prepareRef];
+    if (step === "enable") refs.push(auditRef, disableRef);
+    const [admin, profile, config, privateRecord, publicRecord, category, prepared, enabled, disabled] =
+      await transaction.getAll(...refs);
+    checkAdminProfile(admin);
+    const configEnabled = config.get("enabled");
+    const preparedFields = {...fields, actionType: "prepare_routing_pilot", configDigest};
+    if (config.exists || prepared.exists || enabled?.exists || disabled?.exists) {
+      if (!verifiedAudit(prepared, preparedFields) || typeof configEnabled !== "boolean" ||
+          !sameDirectoryData(config.data(), {...scope, enabled: configEnabled})) {
+        throw new HttpsError("failed-precondition", "The installed pilot configuration conflicts with the approved scope.");
+      }
+      if (step === "prepare") return result(configEnabled);
+      if (configEnabled && !disabled.exists && verifiedAudit(enabled, {...fields, configDigest})) return result(true);
+      if (configEnabled || enabled.exists || disabled.exists) {
+        throw new HttpsError("failed-precondition", "This pilot activation has already been used or conflicts with the audit.");
+      }
+    } else if (step === "enable") {
+      throw new HttpsError("failed-precondition", "Prepare the disabled pilot before enabling it.");
+    }
+    checkSepangBaseline([privateRecord, publicRecord]);
+    if (profile.get("role") !== "citizen" || profile.get("accountStatus") !== "active" ||
+        category.get("isActive") !== true || !sameDirectoryData(privateRecord.get("routing"), sepangPrivateRouting) ||
+        !sameDirectoryData(publicRecord.get("routing"), sepangPublicRouting)) {
+      throw new HttpsError("failed-precondition", "Pilot readiness requires the approved active Citizen, Sepang routing and category.");
+    }
+    const activating = step === "enable";
+    if (activating) transaction.update(pilotConfigRef, {enabled: true});
+    else transaction.create(pilotConfigRef, {...scope, enabled: false});
+    writeAudit(transaction, auditRef, {...fields, configDigest}, uid);
+    return result(activating);
+  });
+}
+
 async function importAuthority({uid, id, data, directory, routing, complaintEmail, contactPhone,
   privateRef, publicRef}) {
   if (!approvedImportIds.has(id) || directory.isActive !== false ||
@@ -211,6 +379,9 @@ async function importAuthority({uid, id, data, directory, routing, complaintEmai
 exports.saveAuthority = onCall({minInstances: 0, maxInstances: 1}, async (request) => {
   const uid = requireAdmin(request);
   const data = request.data || {};
+  if (data.operation === "enrichSepangRouting") return enrichSepang(uid, data);
+  const pilotStep = pilotOperations.get(data.operation);
+  if (pilotStep) return changePilot(uid, data, pilotStep);
   const id = documentId(data.authorityId, "authority ID");
   const authorityName = requiredText(data.authorityName, "authority name", 160);
   const shortName = requiredText(data.shortName, "abbreviation", 32);

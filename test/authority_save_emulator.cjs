@@ -21,10 +21,10 @@ initializeApp({projectId: project});
 
 const auth = getAuth();
 const db = getFirestore();
-async function account(kind, admin, accountStatus = "active") {
+async function account(kind, admin, accountStatus = "active", uid) {
   const password = randomUUID();
   const email = `routing-${kind}@example.test`;
-  const user = await auth.createUser({email, password});
+  const user = await auth.createUser({email, password, uid});
   if (admin) await auth.setCustomUserClaims(user.uid, {admin: true});
   await db.doc(`users/${user.uid}`).set({displayName: kind, role: admin ? "admin" : "citizen", accountStatus});
   const response = await fetch(`http://${authHost}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake-api-key`, {
@@ -34,6 +34,118 @@ async function account(kind, admin, accountStatus = "active") {
   });
   assert.equal(response.status, 200);
   return {uid: user.uid, token: (await response.json()).idToken};
+}
+
+async function verifySepangPilot(admin, citizen) {
+  const baselineFile = process.env.FYP_SEPANG_TEST_BASELINE;
+  const planFile = process.env.FYP_SEPANG_TEST_PLAN;
+  if (!baselineFile || !planFile) throw new Error("Both approved Sepang fixture paths are required.");
+  const raw = JSON.parse(readFileSync(baselineFile, "utf8").replace(/^\uFEFF/, ""));
+  const exact = JSON.parse(readFileSync(planFile, "utf8"));
+  const refs = [db.doc("authorities/sepang"), db.doc("publicAuthorities/sepang")];
+  const baseline = refs.map((ref) => Object.fromEntries(Object.entries(raw[ref.parent.id]
+    .find((document) => document.name.endsWith(`/${ref.path}`)).fields).map(([key, encoded]) =>
+    [key, Object.values(encoded)[0]])));
+  const enrichment = {operation: "enrichSepangRouting", authorityId: "sepang"};
+  const prepare = {operation: "prepareRoutingPilot"};
+  const enable = {operation: "enableRoutingPilot"};
+  const disable = {operation: "disableRoutingPilot"};
+  const call = (data) => save(admin.token, data);
+  const checkStatus = async (promise, status) => {
+    const response = await promise;
+    assert.equal(response.status, status, JSON.stringify(response.body));
+    return response.body.result;
+  };
+  const configRef = db.doc("routingConfig/pilot");
+  await configRef.delete();
+  const enrichmentAudit = db.doc("adminLogs/authority_sepang_routing_v1");
+  const setup = () => Promise.all(refs.map((ref, index) => ref.set(baseline[index])));
+  await setup();
+  const inactive = await account("sepang-inactive", true, "inactive");
+  const suspended = await account("sepang-suspended", true, "suspended");
+  for (const data of [enrichment, prepare, enable, disable]) {
+    await checkStatus(save(null, data), 401);
+    for (const user of [citizen, inactive, suspended]) await checkStatus(save(user.token, data), 403);
+  }
+  await checkStatus(call({...enrichment, authorityId: "mbpp"}), 400);
+  await checkStatus(call({...enrichment, routing: exact.private.routing}), 400);
+  await checkStatus(call({...prepare, citizenUids: [citizen.uid]}), 400);
+  await checkStatus(call({...prepare, authorityIds: ["sepang", "mbpp"]}), 400);
+  await checkStatus(call({...enable, supportedBuilds: ["*"]}), 400);
+  await checkStatus(call({...prepare, stateCodes: ["selangor", "penang"]}), 400);
+  await refs[1].delete();
+  await checkStatus(call(enrichment), 400);
+  assert.equal((await enrichmentAudit.get()).exists, false);
+  assert.deepEqual((await refs[0].get()).data(), baseline[0]);
+  assert.equal((await refs[1].get()).exists, false);
+  await setup();
+  await refs[0].update({routing: {role: "escalation"}});
+  await checkStatus(call(enrichment), 400);
+  assert.equal((await refs[0].get()).get("routing.role"), "escalation");
+  assert.equal((await refs[1].get()).get("routing"), undefined);
+  assert.equal((await enrichmentAudit.get()).exists, false);
+  await setup();
+  await refs[0].update({contactPhone: "local changed fixture"});
+  await checkStatus(call(enrichment), 400);
+  assert.equal((await refs[0].get()).get("contactPhone"), "local changed fixture");
+  await setup();
+  await checkStatus(call(enrichment), 200);
+  const completed = await db.getAll(...refs, enrichmentAudit);
+  assert.deepEqual(completed[0].data(), {...baseline[0], routing: exact.private.routing});
+  assert.deepEqual(completed[1].data(), {...baseline[1], routing: exact.public.routing});
+  assert.equal(completed[2].get("actionType"), "enrich_authority_routing");
+  await checkStatus(call(enrichment), 200);
+  const retried = await db.getAll(...refs, enrichmentAudit);
+  assert(retried.every((snapshot, index) => snapshot.updateTime.isEqual(completed[index].updateTime)));
+
+  const approvedUid = process.env.AUTHORITY_PILOT_CITIZEN_UID;
+  const approvedBuild = process.env.AUTHORITY_PILOT_ANDROID_BUILD;
+  assert(approvedUid && approvedBuild);
+  await checkStatus(call(prepare), 400);
+  const pilot = await account("approved-routing-pilot", false, "active", approvedUid);
+  const scope = {citizenUids: [pilot.uid], supportedBuilds: [approvedBuild], authorityIds: ["sepang"], stateCodes: ["selangor"]};
+  const ready = async (user, build) => {
+    const result = await fetch(`http://${functionsHost}/${project}/us-central1/submitIssue`, {
+      method: "POST", headers: {"content-type": "application/json", authorization: `Bearer ${user.token}`},
+      body: JSON.stringify({data: {action: "routingReadiness", routingBuild: build}}),
+    });
+    assert.equal(result.status, 200);
+    return (await result.json()).result.authorities;
+  };
+  await checkStatus(call(enable), 400);
+  const prepared = await checkStatus(call(prepare), 200);
+  assert.equal(prepared.enabled, false);
+  assert.deepEqual((await configRef.get()).data(), {...scope, enabled: false});
+  assert.deepEqual(await checkStatus(call(prepare), 200), prepared);
+  assert.deepEqual(await ready(pilot, approvedBuild), []);
+  await configRef.update({authorityIds: ["sepang", "mbpp"]});
+  await checkStatus(call(enable), 400);
+  await configRef.update({authorityIds: ["sepang"]});
+  const category = db.doc("categories/infrastructure");
+  await category.update({isActive: false});
+  await checkStatus(call(enable), 400);
+  assert.equal((await configRef.get()).get("enabled"), false);
+  await category.update({isActive: true});
+  const enabled = await checkStatus(call(enable), 200);
+  assert.equal(enabled.enabled, true);
+  assert.deepEqual(await checkStatus(call(enable), 200), enabled);
+  assert.deepEqual((await ready(pilot, approvedBuild)).map((entry) => entry.id), ["sepang"]);
+  assert.deepEqual(await ready(pilot, "unsupported-build"), []);
+  assert.deepEqual(await ready(citizen, approvedBuild), []);
+  await category.update({isActive: false});
+  await auth.updateUser(pilot.uid, {disabled: true});
+  const disabled = await checkStatus(call(disable), 200);
+  assert.deepEqual(await checkStatus(call(disable), 200), disabled);
+  assert.deepEqual((await configRef.get()).data(), {...scope, enabled: false});
+  await category.update({isActive: true});
+  await auth.updateUser(pilot.uid, {disabled: false});
+  assert.deepEqual(await ready(pilot, approvedBuild), []);
+  await checkStatus(call(enable), 400);
+  const pilotAudits = await db.collection("adminLogs").where("targetId", "==", "pilot").get();
+  assert.deepEqual(pilotAudits.docs.map((audit) => audit.id).sort(), [prepared.auditId, enabled.auditId, disabled.auditId].sort());
+  const afterPilot = await db.getAll(...refs, enrichmentAudit);
+  assert(afterPilot.every((snapshot, index) => snapshot.updateTime.isEqual(completed[index].updateTime)));
+  console.log("Sepang and pilot emulator checks passed: exact projections, conflicts, authorization, scoping, audit uniqueness and rollback.");
 }
 
 async function save(token, data) {
@@ -193,6 +305,7 @@ async function main() {
   assert(audit.docs.every((doc) => doc.get("adminId") === admin.uid && doc.get("actionType") === "save_authority"));
   await verifyImports(admin, citizen, record);
   assert.equal((await db.collection("adminLogs").where("targetId", "==", "sepang").get()).size, 4);
+  if (process.env.FYP_SEPANG_TEST_BASELINE || process.env.FYP_SEPANG_TEST_PLAN) await verifySepangPilot(admin, citizen);
   console.log("Authority emulator checks passed: optional phone, authorization, projection privacy, merge preservation, legacy edits, and audit records.");
 }
 
