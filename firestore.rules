@@ -154,7 +154,8 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/categories/$(d.categoryId)).data.isActive == true
           && get(/databases/$(database)/documents/categories/$(d.categoryId)).data.categoryName == d.categoryName
           && get(/databases/$(database)/documents/publicAuthorities/$(d.authorityId)).data.isActive == true
-          && get(/databases/$(database)/documents/publicAuthorities/$(d.authorityId)).data.authorityName == d.authorityName;
+          && get(/databases/$(database)/documents/publicAuthorities/$(d.authorityId)).data.authorityName == d.authorityName
+          && get(/databases/$(database)/documents/publicAuthorities/$(d.authorityId)).data.get('routingRequired', false) == false;
       }
 
 
