@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -7,9 +8,33 @@ import 'package:geocoding/geocoding.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:issue_report/models/authority_option.dart';
 import 'package:issue_report/models/issue.dart';
+import 'package:issue_report/screens/home_page.dart';
 import 'package:issue_report/screens/report_issue_page.dart';
 import 'package:issue_report/services/authority_matcher.dart';
 import 'package:issue_report/services/firebase_backend.dart';
+
+class _ReadinessBackend extends Fake implements FirebaseBackend {
+  final result = Completer<RoutingReadiness?>();
+  int requests = 0;
+
+  @override
+  Future<RoutingReadiness?> productionRoutingPilot() {
+    requests++;
+    return result.future;
+  }
+
+  @override
+  Stream<List<Issue>> citizenIssues({required bool mine}) =>
+      Stream.value(const []);
+
+  @override
+  Future<Map<String, String>> activeOptions(
+    String collection,
+    String field,
+  ) async => collection == 'categories'
+      ? {'infrastructure': 'Infrastructure'}
+      : {'sepang': 'Majlis Perbandaran Sepang'};
+}
 
 AuthorityOption council(String id, String name, String state, String area) =>
     AuthorityOption.fromPublicDirectory(id, {
@@ -69,6 +94,83 @@ void main() {
     // FlutterFire 5.8.2 only converts the outer map after the codec round trip.
     return Map<String, dynamic>.from(decoded as Map);
   }
+
+  for (final seconds in [2, 5, 16]) {
+    testWidgets('readiness responds within its 15-second budget ($seconds s)', (
+      tester,
+    ) async {
+      var completed = false;
+      var requests = 0;
+      RoutingReadiness? result;
+      final future =
+          FirebaseBackend.requestRoutingReadiness((deadline) async {
+            expect(deadline, const Duration(seconds: 15));
+            requests++;
+            await Future<void>.delayed(Duration(seconds: seconds));
+            return androidReadiness();
+          }).then((value) {
+            completed = true;
+            result = value;
+          });
+      await tester.pump(const Duration(seconds: 1));
+      expect(completed, isFalse);
+      if (seconds > 3) {
+        await tester.pump(const Duration(seconds: 3));
+        expect(completed, isFalse);
+      }
+      await tester.pump(
+        Duration(
+          seconds: (seconds > 15 ? 15 : seconds) - (seconds > 3 ? 4 : 1),
+        ),
+      );
+      expect(completed, isTrue);
+      expect(result?.authorities.single.id, seconds > 15 ? isNull : 'sepang');
+      if (seconds > 15) await tester.pump(const Duration(seconds: 1));
+      await future;
+      expect(requests, 1);
+    });
+  }
+
+  testWidgets(
+    'readiness loading prevents duplicates and cancellation discards late result',
+    (tester) async {
+      final backend = _ReadinessBackend();
+      await tester.pumpWidget(MaterialApp(home: HomePage(backend: backend)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Report'));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('Checking available authorities…'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Report'));
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(backend.requests, 1);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      backend.result.complete(
+        FirebaseBackend.decodeRoutingReadiness(androidReadiness()),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Report an Issue'), findsNothing);
+      expect(find.text('Home'), findsWidgets);
+    },
+  );
+
+  testWidgets('unavailable readiness opens one legacy report form', (
+    tester,
+  ) async {
+    final backend = _ReadinessBackend();
+    await tester.pumpWidget(MaterialApp(home: HomePage(backend: backend)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Report'));
+    await tester.tap(find.text('Report'), warnIfMissed: false);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(backend.requests, 1);
+    backend.result.complete(null);
+    await tester.pumpAndSettle();
+    expect(find.text('Report an Issue'), findsOneWidget);
+    expect(find.text('Municipal Council'), findsOneWidget);
+  });
 
   test('Android callable codec preserves verified and partial coverage', () {
     final data = androidReadiness();

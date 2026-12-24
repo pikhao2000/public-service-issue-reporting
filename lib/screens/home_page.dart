@@ -1,6 +1,8 @@
+import 'dart:async';
+import 'dart:math';
+
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
-import 'dart:math';
 import '../services/firebase_backend.dart';
 
 import '../models/issue.dart';
@@ -58,22 +60,69 @@ class _HomePageState extends State<HomePage> {
   String? _categoryFilter;
   String? _areaFilter;
   late final _feed = widget.backend?.citizenIssues(mine: false);
-  bool _openingReport = false;
+  DialogRoute<void>? _routingDialog;
+  Future<RoutingReadiness?>? _routingRequest;
+  FirebaseBackend? _routingBackend;
+
+  Future<RoutingReadiness?> _checkRouting(FirebaseBackend backend) {
+    if (_routingBackend == backend && _routingRequest != null) {
+      return _routingRequest!;
+    }
+    _routingBackend = backend;
+    final request = backend.productionRoutingPilot();
+    _routingRequest = request;
+    return request.whenComplete(() {
+      if (identical(_routingRequest, request)) _routingRequest = null;
+    });
+  }
 
   Future<void> _reportIssue() async {
-    if (_openingReport) return;
-    _openingReport = true;
+    if (_routingDialog != null || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    final navigator = Navigator.of(context);
     final backend = widget.backend;
-    final pilot = await backend?.productionRoutingPilot();
-    _openingReport = false;
-    if (!mounted) return;
+    RoutingReadiness? readiness;
+    if (backend != null) {
+      final loading = DialogRoute<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          content: const Row(
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(width: 16),
+              Expanded(child: Text('Checking available authorities…')),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Cancel'),
+            ),
+          ],
+        ),
+      );
+      _routingDialog = loading;
+      unawaited(
+        navigator.push(loading).then((_) {
+          if (identical(_routingDialog, loading)) _routingDialog = null;
+        }),
+      );
+      readiness = await _checkRouting(backend);
+      if (!mounted || !identical(_routingDialog, loading)) return;
+      _routingDialog = null;
+      final canOpen = loading.isCurrent && identical(widget.backend, backend);
+      if (loading.isActive) navigator.removeRoute(loading);
+      if (!canOpen) return;
+    }
+    final pilot = readiness;
     final random = Random.secure();
     final requestId = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replaceAllMapped(
       RegExp('[xy]'),
       (m) => (m[0] == 'x' ? random.nextInt(16) : random.nextInt(4) + 8)
           .toRadixString(16),
     );
-    final issue = await Navigator.of(context).push<Issue>(
+    final issue = await navigator.push<Issue>(
       MaterialPageRoute(
         builder: (context) => ReportIssuePage(
           loadRoutingAuthorities: pilot != null

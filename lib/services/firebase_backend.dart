@@ -6,7 +6,13 @@ import 'package:firebase_storage/firebase_storage.dart';
 import '../models/issue.dart';
 import '../models/authority_option.dart';
 
+typedef RoutingReadiness = ({
+  List<AuthorityOption> authorities,
+  Map<String, String> categories,
+});
+
 class FirebaseBackend {
+  static const routingReadinessDeadline = Duration(seconds: 15);
   static const localAuthorityRouting =
       bool.fromEnvironment('LOCAL_FIREBASE') &&
       bool.fromEnvironment('LOCAL_AUTHORITY_ROUTING');
@@ -14,22 +20,32 @@ class FirebaseBackend {
     'AUTHORITY_ROUTING_BUILD',
   );
 
-  Future<({List<AuthorityOption> authorities, Map<String, String> categories})?>
-  productionRoutingPilot() async {
+  Future<RoutingReadiness?> productionRoutingPilot() async {
     if (_routingBuild.isEmpty || const bool.fromEnvironment('LOCAL_FIREBASE')) {
       return null;
     }
-    try {
+    return requestRoutingReadiness((deadline) async {
       final response = await _functions
           .httpsCallable(
             'submitIssue',
-            options: HttpsCallableOptions(timeout: const Duration(seconds: 3)),
+            options: HttpsCallableOptions(timeout: deadline),
           )
           .call<Map<String, dynamic>>({
             'action': 'routingReadiness',
             'routingBuild': _routingBuild,
           });
-      return decodeRoutingReadiness(response.data);
+      return response.data;
+    });
+  }
+
+  static Future<RoutingReadiness?> requestRoutingReadiness(
+    Future<Map<Object?, Object?>> Function(Duration deadline) send,
+  ) async {
+    try {
+      final data = await send(
+        routingReadinessDeadline,
+      ).timeout(routingReadinessDeadline);
+      return decodeRoutingReadiness(data);
     } on Exception {
       return null;
     } on TypeError {
@@ -40,8 +56,7 @@ class FirebaseBackend {
   }
 
   // Readiness decides which form opens. A later no-match stays in the routing form.
-  static ({List<AuthorityOption> authorities, Map<String, String> categories})?
-  decodeRoutingReadiness(Map<Object?, Object?> data) {
+  static RoutingReadiness? decodeRoutingReadiness(Map<Object?, Object?> data) {
     try {
       final authorities = [
         for (final raw in data['authorities'] as List)
