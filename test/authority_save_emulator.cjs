@@ -287,6 +287,180 @@ async function verifySepangPilot(admin, citizen) {
   assert.deepEqual(finalAudits.docs.map(audit => audit.id).sort(),
     [...expectedAuditIds, expanded.auditId, activated.auditId, rolledBack.auditId].sort());
   console.log("Expanded pilot checks passed: audited scope, legacy isolation, routed validation, safe retry and rollback.");
+  if (process.env.AUTHORITY_SMOKE_RECIPIENT) {
+    await verifyControlledSmoke({admin, citizen, pilot, inactive, approvedBuild, predecessor: expanded.cycleId});
+  }
+}
+
+async function verifyControlledSmoke({admin, citizen, pilot, inactive, approvedBuild, predecessor}) {
+  const id = "fyp-controlled-routing-smoke-v1";
+  const config = db.doc("routingConfig/controlledSmoke");
+  const privateRef = db.doc(`authorities/${id}`);
+  const publicRef = db.doc(`publicAuthorities/${id}`);
+  const prepare = {operation:"prepareControlledRoutingSmoke", previousCycleId:predecessor, confirmInboxOwnership:true};
+  const call = async (name, user, data, status) => {
+    const response = await fetch(`http://${functionsHost}/${project}/us-central1/${name}`, {
+      method:"POST", headers:{"content-type":"application/json", ...(user && {authorization:`Bearer ${user.token}`})},
+      body:JSON.stringify({data}),
+    });
+    const body = await response.json();
+    if (status != null) assert.equal(response.status,status,JSON.stringify(body));
+    return {status:response.status,result:body.result};
+  };
+  const manage = (data, status = 200, user = admin) => call("saveAuthority",user,data,status);
+  const ready = (user, build = approvedBuild, status = 200) =>
+    call("submitIssue",user,{action:"routingReadiness",routingBuild:build},status);
+  await manage(prepare,401,null);
+  await manage(prepare,403,citizen);
+  await manage(prepare,403,inactive);
+  await manage({...prepare, recipientEmail:"other@fixture-mail.net"},400);
+  await manage({...prepare, confirmInboxOwnership:false},400);
+  await manage({authorityId:id},400);
+  await publicRef.create({isActive:false});
+  await manage(prepare,400);
+  assert.equal((await privateRef.get()).exists,false);
+  await publicRef.delete();
+
+  const {result:prepared} = await manage(prepare);
+  assert.deepEqual((await manage(prepare)).result,prepared);
+  assert.equal(prepared.enabled,false);
+  assert.deepEqual((await ready(pilot)).result.authorities,[]);
+  assert.equal((await privateRef.get()).get("complaintEmail"),process.env.AUTHORITY_SMOKE_RECIPIENT);
+  assert.equal((await privateRef.get()).get("routing.verificationSource"),undefined);
+  assert.equal((await publicRef.get()).get("complaintEmail"),undefined);
+  assert.equal((await publicRef.get()).get("isActive"),false);
+
+  const enable = {operation:"enableControlledRoutingSmoke",cycleId:prepared.cycleId};
+  const disable = {operation:"disableControlledRoutingSmoke",cycleId:prepared.cycleId};
+  const normal = db.doc("routingConfig/pilot");
+  await normal.update({enabled:true});
+  await manage(enable,400);
+  await normal.update({enabled:false});
+  const {result:enabled} = await manage(enable);
+  assert.deepEqual((await manage(enable)).result,enabled);
+  assert.equal(enabled.enabled,true);
+  await manage({operation:"prepareRoutingPilot",previousCycleId:predecessor},400);
+  const authorized = (await ready(pilot)).result;
+  assert.deepEqual(authorized.authorities.map(row=>row.id),[id]);
+  assert(authorized.categories.infrastructure);
+  assert(!JSON.stringify(authorized).includes(process.env.AUTHORITY_SMOKE_RECIPIENT));
+  assert.deepEqual((await ready(pilot,"unsupported-build")).result.authorities,[]);
+  assert.deepEqual((await ready(citizen)).result.authorities,[]);
+  await ready(admin,approvedBuild,403);
+
+  const draft = {authorityId:id,categoryId:"infrastructure",routingBuild:approvedBuild,
+    title:"TEST ONLY — FYP routed streetlight smoke test",description:"Synthetic fixture, no action requested",
+    address:"Cyberjaya, Selangor",location:{latitude:2.92242,longitude:101.65433},
+    routing:{stateCode:"selangor",districtCode:"sepang",jurisdictionCode:"mps-sepang",serviceCode:"municipal_streetlight",role:"primary"}};
+  const submit = (patch = {}, status = 200, user = pilot) =>
+    call("submitIssue",user,{...draft,requestId:randomUUID(),...patch},status);
+  await submit({},403,citizen);
+  await submit({routingBuild:"unsupported-build"},403);
+  await submit({recipientEmail:"other@fixture-mail.net"},400);
+  await submit({authorityId:"sepang"},400);
+  await submit({location:{latitude:3,longitude:101.65433}},400);
+  await submit({routing:undefined},400);
+  await privateRef.update({complaintEmail:"other@fixture-mail.net"});
+  await submit({},400);
+  assert.deepEqual((await ready(pilot)).result.authorities,[]);
+  await privateRef.update({complaintEmail:process.env.AUTHORITY_SMOKE_RECIPIENT});
+  const expiry = (await config.get()).get("expiresAt");
+  await config.update({expiresAt:new Date(0)});
+  await submit({},400);
+  await config.update({expiresAt:expiry});
+
+  const requests = [randomUUID(), randomUUID()];
+  const concurrent = await Promise.all(requests.map(requestId=>submit({requestId},null)));
+  assert.deepEqual(concurrent.map(row=>row.status).sort(),[200,400]);
+  const issueId = concurrent.find(row=>row.status===200).result.issueId;
+  const issue = db.doc(`issues/${issueId}`);
+  assert.equal((await config.get()).get("issueId"),issueId);
+  const original = await issue.get();
+  assert.equal(original.get("testOnly"),true);
+  assert.equal(original.get("status"),"pending");
+  assert.equal(original.get("moderationStatus"),"pending_review");
+  assert.equal(original.get("authorityId"),id);
+  assert.equal(original.get("aiAssisted"),false);
+  const queued = await issue.collection("emailLogs").doc("attempt-1").get();
+  assert.equal(queued.get("recipientEmail"),process.env.AUTHORITY_SMOKE_RECIPIENT);
+  assert.equal(queued.get("deliveryStatus"),"held");
+  assert.equal(queued.get("holdReason"),"controlled_smoke_no_delivery");
+  assert.equal(queued.get("sentAt"),null);
+  await call("queueEmailRetry",citizen,{issueId,attemptId:"attempt-1"},403);
+  await call("queueEmailRetry",admin,{issueId,attemptId:"attempt-1"},400);
+  await queued.ref.update({deliveryStatus:"failed"});
+  await call("queueEmailRetry",admin,{issueId,attemptId:"attempt-1"},400);
+  await queued.ref.update({deliveryStatus:"held"});
+  assert.equal((await issue.collection("emailLogs").get()).size,1);
+
+  const root = `projects/${project}/databases/(default)/documents`;
+  const api = `http://${dbHost}/v1/${root}`;
+  for (const [user,status] of [[admin,200],[pilot,403],[citizen,403]]) {
+    for (const resource of [`authorities/${id}`,`publicAuthorities/${id}`]) {
+      const response = await fetch(`${api}/${resource}`,{headers:{authorization:`Bearer ${user.token}`}});
+      assert.equal(response.status,status);
+    }
+  }
+  const object = `issueMedia/${issueId}/0`;
+  const storage = `http://127.0.0.1:19199/v0/b/${project}.appspot.com/o`;
+  const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aLeQAAAAASUVORK5CYII=","base64");
+  const uploaded = await fetch(`${storage}?name=${encodeURIComponent(object)}`,{method:"POST",
+    headers:{authorization:`Firebase ${pilot.token}`,"content-type":"image/png","x-goog-upload-protocol":"raw"},body:bytes});
+  assert.equal(uploaded.status,200,await uploaded.text());
+  const attachment = issue.collection("attachments").doc("0");
+  for (let i=0;i<25 && !(await attachment.get()).exists;i++) await new Promise(resolve=>setTimeout(resolve,400));
+  assert.equal((await attachment.get()).get("storagePath"),object);
+  for (const [user,status] of [[pilot,200],[admin,200],[citizen,403]]) {
+    for (const endpoint of [`${api}/issues/${issueId}`,`${api}/issues/${issueId}/attachments/0`]) {
+      assert.equal((await fetch(endpoint,{headers:{authorization:`Bearer ${user.token}`}})).status,status);
+    }
+    assert.equal((await fetch(`${storage}/${encodeURIComponent(object)}?alt=media`,{
+      headers:{authorization:`Firebase ${user.token}`},
+    })).status,status);
+  }
+  if (process.env.FYP_SMOKE_PUBLICATION_GUARD === "true") {
+    const field = (value) => ({stringValue:value});
+    const docWrite = (relative, data, timestamp, update = false) => ({
+      update:{name:`${root}/${relative}`,fields:Object.fromEntries(Object.entries(data).map(([key,value])=>[key,field(value)]))},
+      updateTransforms:[{fieldPath:timestamp,setToServerValue:"REQUEST_TIME"}],
+      ...(update ? {updateMask:{fieldPaths:Object.keys(data)}} : {currentDocument:{exists:false}}),
+    });
+    const moderationId = randomUUID();
+    const statusId = randomUUID();
+    const path = `issues/${issueId}`;
+    const moderationLog = docWrite(`adminLogs/${moderationId}`,{adminId:admin.uid,actionType:"moderate_issue",
+      targetType:"issue",targetId:issueId,previousStatus:"pending_review",newStatus:"approved",reason:""},"createdAt");
+    const approve = {moderationStatus:"approved",moderationLogId:moderationId};
+    for (const writes of [
+      [docWrite(path,approve,"updatedAt",true),moderationLog],
+      [docWrite(path,{...approve,status:"verified",statusUpdateId:statusId},"updatedAt",true),moderationLog,
+        docWrite(`${path}/statusLogs/${statusId}`,{previousStatus:"pending",newStatus:"verified",remarks:""},"updatedAt"),
+        docWrite(`${path}/privateStatusNotes/${statusId}`,{internalNote:"",updatedBy:admin.uid},"createdAt"),
+        docWrite(`adminLogs/${statusId}`,{adminId:admin.uid,actionType:"update_issue_status",targetType:"issue",
+          targetId:issueId,statusUpdateId:statusId,previousStatus:"pending",newStatus:"verified"},"createdAt")],
+    ]) {
+      const response = await fetch(`${api}:commit`,{method:"POST",headers:{
+        authorization:`Bearer ${admin.token}`,"content-type":"application/json",
+      },body:JSON.stringify({writes})});
+      assert.equal(response.status,403,await response.text());
+    }
+  }
+  const {result:disabled} = await manage(disable);
+  assert.deepEqual((await manage(disable)).result,disabled);
+  assert.equal(disabled.enabled,false);
+  await manage(enable,400);
+  assert.deepEqual((await ready(pilot)).result.authorities,[]);
+  await submit({},400);
+  await submit({requestId:issueId});
+  await submit({requestId:issueId,description:"Edited replay"},409);
+  assert((await issue.get()).updateTime.isEqual(original.updateTime));
+  assert.equal((await issue.collection("attachments").get()).size,1);
+  assert.equal((await issue.collection("emailLogs").get()).size,1);
+  const issues = await db.collection("issues").where("authorityId","==",id).get();
+  assert.deepEqual(issues.docs.map(doc=>doc.id),[issueId]);
+  const audits = await db.collection("adminLogs").where("targetId","==","controlledSmoke").get();
+  assert.deepEqual(audits.docs.map(doc=>doc.id).sort(),[prepared.auditId,enabled.auditId,disabled.auditId].sort());
+  console.log("Controlled smoke checks passed: scoped lifecycle, concurrent one-report reservation, private media, held retry denial and idempotence.");
 }
 
 async function save(token, data) {

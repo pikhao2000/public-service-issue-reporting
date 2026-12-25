@@ -444,7 +444,18 @@ void main() {
   testWidgets('manual location and stubbed Gemini category refresh routing', (
     tester,
   ) async {
-    await openReport(tester, stubAi: true);
+    Issue? submitted;
+    await openReport(
+      tester,
+      stubAi: true,
+      onSubmit: (issue) async {
+        submitted = issue;
+      },
+      pickLocation: (_) async => const LatLng(2.92, 101.65),
+      lookupAddress: (_, _) async => [
+        const Placemark(locality: 'Cyberjaya', administrativeArea: 'Selangor'),
+      ],
+    );
     await choose(tester, 'Category', 'Infrastructure');
     await choose(tester, 'Confirm state', 'Selangor');
     await choose(tester, 'Service type', 'Municipal streetlight');
@@ -468,6 +479,19 @@ void main() {
       find.byKey(const ValueKey<(String, String?)>((selector, null))),
     );
     expect(select.initialValue, isNull);
+    await choose(tester, 'Sanitation', 'Infrastructure');
+    await tester.tap(find.text('Pin on map'));
+    await tester.pumpAndSettle();
+    await choose(tester, 'Service type', 'Municipal streetlight');
+    await choose(tester, selector, sepang.name);
+    await tester.ensureVisible(find.text('Submit'));
+    await tester.tap(find.text('Submit'));
+    await tester.pumpAndSettle();
+    expect(submitted?.aiAssisted, isTrue);
+    expect(submitted?.council, 'sepang');
+    expect(submitted?.routing?['serviceCode'], 'municipal_streetlight');
+    expect(submitted?.pin, (latitude: 2.92, longitude: 101.65));
+    expect(submitted?.area, 'Cyberjaya, Selangor');
   });
 
   test(

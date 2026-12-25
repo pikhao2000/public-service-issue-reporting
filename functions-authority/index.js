@@ -1,7 +1,7 @@
 const { createHash, randomUUID } = require("node:crypto");
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
-const { FieldValue, getFirestore } = require("firebase-admin/firestore");
+const { FieldValue, Timestamp, getFirestore } = require("firebase-admin/firestore");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 
 initializeApp();
@@ -173,6 +173,19 @@ const sepangBaselineDigests = [
 const sepangRefs = [db.doc("authorities/sepang"), db.doc("publicAuthorities/sepang")];
 const sepangCategoryRef = db.doc("categories/infrastructure");
 const pilotConfigRef = db.doc("routingConfig/pilot");
+const smokeId = "fyp-controlled-routing-smoke-v1";
+const smokeConfigRef = db.doc("routingConfig/controlledSmoke");
+const smokePrivateRef = db.doc(`authorities/${smokeId}`);
+const smokePublicRef = db.doc(`publicAuthorities/${smokeId}`);
+const smokeDirectory = {
+  authorityName: "TEST ONLY — FYP Controlled Inbox", shortName: "FYP Test",
+  state: "Selangor", jurisdiction: "Cyberjaya synthetic fixture", isActive: false, testOnly: true,
+};
+const smokeOperations = new Map([
+  ["prepareControlledRoutingSmoke", "prepare"],
+  ["enableControlledRoutingSmoke", "enable"],
+  ["disableControlledRoutingSmoke", "disable"],
+]);
 
 function hasExactKeys(data, keys) {
   return Object.keys(data).length === keys.length && keys.every((key) => Object.hasOwn(data, key));
@@ -339,6 +352,9 @@ async function changePilot(uid, data, step) {
   return db.runTransaction(async (transaction) => {
     const [admin, config] = await transaction.getAll(db.doc(`users/${uid}`), pilotConfigRef);
     checkAdminProfile(admin);
+    if (step !== "disable" && (await transaction.get(smokeConfigRef)).get("enabled") === true) {
+      throw new HttpsError("failed-precondition", "Close the controlled smoke test before changing the routing pilot.");
+    }
     const current = config.exists ? config.get("cycleId") ?? "v1" : null;
     if (current !== null && current !== "v1" && (typeof current !== "string" || !pilotCyclePattern.test(current))) {
       throw pilotConflict();
@@ -422,6 +438,97 @@ async function changePilot(uid, data, step) {
   });
 }
 
+function approvedSmokeInbox() {
+  const email = process.env.AUTHORITY_SMOKE_RECIPIENT;
+  if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      /(?:\.invalid|\.test|\.example|@example\.(?:com|net|org))$/i.test(email)) {
+    throw new HttpsError("failed-precondition", "Configure the approved controlled inbox privately.");
+  }
+  return email;
+}
+
+async function changeControlledSmoke(uid, data, step) {
+  const prepare = step === "prepare";
+  const keys = prepare ? ["operation", "previousCycleId", "confirmInboxOwnership"] : ["operation", "cycleId"];
+  const requested = prepare ? data.previousCycleId : data.cycleId;
+  if (!hasExactKeys(data, keys) || typeof requested !== "string" || !pilotCyclePattern.test(requested) ||
+      (prepare && data.confirmInboxOwnership !== true)) {
+    throw new HttpsError("invalid-argument", "Provide the exact cycle and required inbox confirmation.");
+  }
+  const newCycle = prepare ? randomUUID() : null;
+  return db.runTransaction(async (transaction) => {
+    const [admin, config] = await transaction.getAll(db.doc(`users/${uid}`), smokeConfigRef);
+    checkAdminProfile(admin);
+    const current = config.data();
+    const cycleId = prepare ? current?.cycleId ?? newCycle : requested;
+    const auditRefs = ["prepare", "enable", "disable"].map(name =>
+      db.doc(`adminLogs/controlled_routing_smoke_${cycleId}_${name}`));
+    const [prepared, activated, disabled] = await transaction.getAll(...auditRefs);
+    const auditFields = (name) => ({
+      actionType: `${name}_controlled_routing_smoke`, targetType: "routing_config",
+      targetId: "controlledSmoke", cycleId, authorityId: smokeId,
+    });
+    const result = (enabled, audit) => ({cycleId, enabled, auditId: audit.id});
+    if (!prepare && (current?.cycleId !== cycleId || !verifiedAudit(prepared, auditFields("prepare")))) {
+      throw pilotConflict();
+    }
+    if (step === "disable") {
+      if (disabled.exists) {
+        if (current.enabled || !current.closed || !verifiedAudit(disabled, auditFields("disable"))) throw pilotConflict();
+      } else {
+        transaction.update(smokeConfigRef, {enabled: false, closed: true});
+        writeAudit(transaction, disabled.ref, auditFields("disable"), uid);
+      }
+      return result(false, disabled);
+    }
+
+    const email = approvedSmokeInbox();
+    const privateRecord = {...smokeDirectory, complaintEmail: email, recipientSource: "owner_confirmed"};
+    const scope = approvedPilotScope();
+    const [citizenUid] = scope.citizenUids;
+    const [build] = scope.supportedBuilds;
+    const inboxDigest = createHash("sha256").update(email).digest("hex");
+    const predecessor = prepare ? requested : current.previousCycleId;
+    const [pilot, priorDisable, category, citizen, privateDoc, publicDoc] = await transaction.getAll(
+      pilotConfigRef, pilotAuditRefs(predecessor)[2], sepangCategoryRef, db.doc(`users/${citizenUid}`),
+      smokePrivateRef, smokePublicRef);
+    if (pilot.get("cycleId") !== predecessor || pilot.get("enabled") !== false ||
+        !verifiedAudit(priorDisable, pilotAuditFields("disable", directoryDigest(recordedPilotScope(pilot)), predecessor)) ||
+        category.get("isActive") !== true || citizen.get("role") !== "citizen" ||
+        citizen.get("accountStatus") !== "active") throw pilotConflict();
+    const auth = await getAuth().getUser(citizenUid);
+    if (auth.disabled || auth.customClaims?.admin === true) throw pilotConflict();
+
+    const binding = {cycleId, previousCycleId: predecessor, citizenUid, build, authorityId: smokeId, inboxDigest};
+    if (current && (!Object.entries(binding).every(([key, value]) => current[key] === value) ||
+        current.closed || !verifiedAudit(prepared, auditFields("prepare")) ||
+        !sameDirectoryData(privateDoc.data(), privateRecord) || !sameDirectoryData(publicDoc.data(), smokeDirectory))) {
+      throw pilotConflict();
+    }
+    if (prepare) {
+      if (current) return result(current.enabled, prepared);
+      if (privateDoc.exists || publicDoc.exists || [prepared, activated, disabled].some(audit => audit.exists)) {
+        throw pilotConflict();
+      }
+      transaction.create(smokePrivateRef, privateRecord);
+      transaction.create(smokePublicRef, smokeDirectory);
+      transaction.create(smokeConfigRef, {...binding, enabled: false, closed: false, issueId: null, expiresAt: null});
+      writeAudit(transaction, prepared.ref, {...auditFields("prepare"), previousCycleId: predecessor}, uid);
+      return result(false, prepared);
+    }
+    if (current.enabled) {
+      if (!verifiedAudit(activated, auditFields("enable")) || !(current.expiresAt?.toMillis() > Date.now())) {
+        throw pilotConflict();
+      }
+    } else {
+      if (activated.exists || disabled.exists || current.issueId !== null) throw pilotConflict();
+      transaction.update(smokeConfigRef, {enabled: true, expiresAt: Timestamp.fromMillis(Date.now() + 20 * 60 * 1000)});
+      writeAudit(transaction, activated.ref, auditFields("enable"), uid);
+    }
+    return result(true, activated);
+  });
+}
+
 async function importAuthority({uid, id, data, directory, routing, complaintEmail, contactPhone,
   privateRef, publicRef}) {
   if (!approvedImportIds.has(id) || directory.isActive !== false ||
@@ -484,6 +591,8 @@ async function importAuthority({uid, id, data, directory, routing, complaintEmai
 exports.saveAuthority = onCall({minInstances: 0, maxInstances: 1}, async (request) => {
   const uid = requireAdmin(request);
   const data = request.data || {};
+  const smokeStep = smokeOperations.get(data.operation);
+  if (smokeStep) return changeControlledSmoke(uid, data, smokeStep);
   if (data.operation === "enrichSepangRouting") return enrichSepang(uid, data);
   const pilotStep = pilotOperations.get(data.operation);
   if (pilotStep) return changePilot(uid, data, pilotStep);
@@ -491,6 +600,7 @@ exports.saveAuthority = onCall({minInstances: 0, maxInstances: 1}, async (reques
     throw new HttpsError("invalid-argument", "Routing availability is managed by the pilot lifecycle.");
   }
   const id = documentId(data.authorityId, "authority ID");
+  if (id === smokeId) throw new HttpsError("failed-precondition", "This ID is reserved for the controlled smoke test.");
   const authorityName = requiredText(data.authorityName, "authority name", 160);
   const shortName = requiredText(data.shortName, "abbreviation", 32);
   const state = requiredText(data.state, "state", 80);

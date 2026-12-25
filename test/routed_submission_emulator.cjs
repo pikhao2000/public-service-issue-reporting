@@ -164,12 +164,25 @@ async function main() {
   assert.equal((await db.doc(`issues/${legacyId}`).get()).get("routing"),undefined);
 
   const requestId = randomUUID();
-  const success = await submit(citizen.token,{...draft,requestId,aiAssisted:true,recipientEmail:"ignored@example.test"});
+  const smokeDraft = {...draft,requestId,routingBuild:build,aiAssisted:true,recipientEmail:"ignored@example.test"};
+  const success = await submit(citizen.token,smokeDraft);
   assert.equal(success.status,200,JSON.stringify(success.body));
   const ref = db.doc(`issues/${requestId}`);
-  assert.deepEqual((await ref.get()).get("routing"),selection);
-  assert.equal((await ref.get()).get("aiAssisted"),true);
-  assert.equal((await ref.collection("emailLogs").doc("attempt-1").get()).get("recipientEmail"),email);
+  const original = await ref.get();
+  for (const field of ["authorityId","categoryId","address","title","description"]) {
+    assert.equal(original.get(field),draft[field],field);
+  }
+  assert.equal(original.get("location").latitude,draft.location.latitude);
+  assert.equal(original.get("location").longitude,draft.location.longitude);
+  assert.deepEqual(original.get("routing"),selection);
+  assert.equal(original.get("aiAssisted"),true);
+  assert.equal(original.get("status"),"pending");
+  assert.equal(original.get("moderationStatus"),"pending_review");
+  const queueRef = ref.collection("emailLogs").doc("attempt-1");
+  const queued = await queueRef.get();
+  assert.equal(queued.get("recipientEmail"),email);
+  assert.equal(queued.get("deliveryStatus"),"queued");
+  assert.equal(queued.get("sentAt"),null);
   assert.equal((await ref.collection("statusLogs").get()).size,1);
   assert.equal((await submit(stranger.token,{...draft,requestId})).status,409);
   assert.equal((await submit(citizen.token,{...draft,requestId,routing:{...selection,role:"escalation"}})).status,409);
@@ -228,10 +241,31 @@ async function main() {
     await new Promise((resolve) => setTimeout(resolve,400));
   }
   assert.equal(media.get("storagePath"),object);
+  assert.equal(media.get("mediaType"),"image");
+  assert.equal(media.get("fileSize"),bytes.length);
   const access = (user) => fetch(`${storage}/${encodeURIComponent(object)}?alt=media`, {headers:tokenHeaders(user)});
   assert.equal((await access(citizen)).status,200);
   assert.equal((await access(admin)).status,200);
   assert.equal((await access(stranger)).status,403);
+  for (const [user,status] of [[citizen,200],[admin,200],[stranger,403]]) {
+    const metadata = await fetch(`${firestore}/issues/${requestId}/attachments/0`, {
+      headers:{authorization:`Bearer ${user.token}`},
+    });
+    assert.equal(metadata.status,status);
+  }
+  await pilot.update({enabled:false});
+  assert.equal((await submit(citizen.token,smokeDraft)).status,200);
+  const duplicateUpload = await fetch(`${storage}?name=${encodeURIComponent(object)}`, {
+    method:"POST", headers:{...tokenHeaders(citizen),"content-type":"image/png","x-goog-upload-protocol":"raw"},
+    body:bytes,
+  });
+  assert.equal(duplicateUpload.status,403,await duplicateUpload.text());
+  assert((await ref.get()).updateTime.isEqual(original.updateTime));
+  assert((await queueRef.get()).updateTime.isEqual(queued.updateTime));
+  assert((await ref.collection("attachments").doc("0").get()).updateTime.isEqual(media.updateTime));
+  assert.equal((await ref.collection("emailLogs").get()).size,1);
+  assert.equal((await ref.collection("attachments").get()).size,1);
+  await pilot.update({enabled:true});
   const authHeader = {authorization:`Bearer ${stranger.token}`};
   assert.equal((await fetch(`${firestore}/issues/${requestId}`,{headers:authHeader})).status,403);
   async function feedIncludesReport() {

@@ -1,3 +1,4 @@
+const { createHash } = require("node:crypto");
 const { initializeApp } = require("firebase-admin/app");
 const { FieldValue, GeoPoint, getFirestore } = require("firebase-admin/firestore");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
@@ -76,6 +77,33 @@ const routingStates = new Set([
 ]);
 
 const pilotRef = db.doc("routingConfig/pilot");
+const smokeId = "fyp-controlled-routing-smoke-v1";
+const smokeName = "TEST ONLY — FYP Controlled Inbox";
+const smokeTitle = "TEST ONLY — FYP routed streetlight smoke test";
+const smokeConfigRef = db.doc("routingConfig/controlledSmoke");
+const smokeSelection = {
+  stateCode: "selangor", districtCode: "sepang", jurisdictionCode: "mps-sepang",
+  serviceCode: "municipal_streetlight", providerCode: null, role: "primary",
+};
+
+function smokeMatchesAccount(config, uid, build) {
+  return config?.authorityId === smokeId && config.citizenUid === uid &&
+    typeof build === "string" && config.build === build;
+}
+
+function smokeIsOpen(config, pilot) {
+  return config?.enabled === true && config.closed === false &&
+    config.expiresAt?.toMillis() > Date.now() && pilot?.enabled === false &&
+    pilot.cycleId === config.previousCycleId;
+}
+
+function smokeRecipient(authority, config) {
+  const email = authority.get("complaintEmail");
+  return authority.get("testOnly") === true && authority.get("isActive") === false &&
+    authority.get("authorityName") === smokeName && authority.get("recipientSource") === "owner_confirmed" &&
+    typeof email === "string" && createHash("sha256").update(email).digest("hex") === config.inboxDigest
+    ? email : null;
+}
 
 function routingAvailable(authority) {
   return authority.get("isActive") === true || authority.get("routingAvailable") === true;
@@ -109,9 +137,21 @@ function requireActiveCitizen(profile, request) {
 
 async function readPilot(uid, request, build) {
   return db.runTransaction(async (transaction) => {
-    const [profile, configDoc] = await transaction.getAll(db.doc(`users/${uid}`), pilotRef);
+    const [profile, configDoc, smokeDoc] = await transaction.getAll(db.doc(`users/${uid}`), pilotRef, smokeConfigRef);
     requireActiveCitizen(profile, request);
     const config = configDoc.data();
+    const smoke = smokeDoc.data();
+    if (smokeIsOpen(smoke, config) && smokeMatchesAccount(smoke, uid, build) && smoke.issueId === null) {
+      const [authority, category] = await transaction.getAll(db.doc(`authorities/${smokeId}`), db.doc("categories/infrastructure"));
+      if (category.get("isActive") !== true || !smokeRecipient(authority, smoke)) return {authorities: []};
+      return {categories: {infrastructure: category.get("categoryName") || "infrastructure"},
+        authorities: [{id: smokeId, authorityName: smokeName, isActive: true, routing: {
+          emailEligible: true, role: "primary", providerCode: null,
+          serviceCategoryIds: {municipal_streetlight: "infrastructure"},
+          categoryIds: ["infrastructure"], serviceCodes: ["municipal_streetlight"],
+          coverage: [{status: "verified", stateCodes: ["selangor"], districtCode: "sepang", jurisdictionCode: "mps-sepang"}],
+        }}]};
+    }
     if (!activePilot(config, uid, build)) return {authorities: []};
 
     const records = await transaction.getAll(...[...new Set(config.authorityIds)]
@@ -119,6 +159,7 @@ async function readPilot(uid, request, build) {
     const authorities = [];
     const categoryIds = new Set();
     for (const record of records) {
+      if (record.id === smokeId || record.get("testOnly") === true) continue;
       const routing = record.get("routing");
       const name = record.get("authorityName");
       if (!routingAvailable(record) || typeof name !== "string" || !name.trim()
@@ -228,12 +269,24 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
   const location = readLocation(data.location);
   const routing = Object.hasOwn(data, "routing") ? readRouting(data.routing) : null;
   const issue = db.collection("issues").doc(requestId.toLowerCase());
+  const controlled = authorityId === smokeId;
+  if (controlled && (Object.hasOwn(data, "recipientEmail") || data.aiAssisted === true ||
+      title !== smokeTitle || categoryId !== "infrastructure" || !routing ||
+      Object.entries(smokeSelection).some(([key, value]) => routing[key] !== value) ||
+      !location || Math.abs(location.latitude - 2.92242) > 0.004 ||
+      Math.abs(location.longitude - 101.65433) > 0.004)) {
+    throw new HttpsError("invalid-argument", "Use the exact controlled smoke-test scope and synthetic report title.");
+  }
 
   await db.runTransaction(async (transaction) => {
     const [profile, existing] = await transaction.getAll(
       db.collection("users").doc(uid), issue,
     );
     requireActiveCitizen(profile, request);
+    const smoke = controlled ? (await transaction.get(smokeConfigRef)).data() : null;
+    if (controlled && !smokeMatchesAccount(smoke, uid, data.routingBuild)) {
+      throw new HttpsError("permission-denied", "This controlled test is unavailable for this account or build.");
+    }
     if (existing.exists) {
       if (existing.get("userId") !== uid) {
         throw new HttpsError("already-exists", "This submission ID is already in use.");
@@ -245,6 +298,11 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
           || Object.entries(routing).some(([key, value]) => previousRouting[key] !== value))) {
         throw new HttpsError("already-exists", "This report was already saved with a different routing selection.");
       }
+      if (controlled && (smoke.issueId !== issue.id || existing.get("testOnly") !== true ||
+          existing.get("title") !== title || existing.get("description") !== description ||
+          existing.get("address") !== address || !location.isEqual(existing.get("location")))) {
+        throw new HttpsError("already-exists", "Retry the exact saved controlled report.");
+      }
       return;
     }
 
@@ -252,15 +310,22 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
       db.collection("authorities").doc(authorityId),
       db.collection("categories").doc(categoryId),
     );
-    const recipientEmail = authority.get("complaintEmail");
+    const recipientEmail = controlled ? smokeRecipient(authority, smoke) : authority.get("complaintEmail");
     const available = routing ? routingAvailable(authority) : authority.get("isActive") === true;
-    if (!available || typeof recipientEmail !== "string"
+    if ((!controlled && (!available || authority.get("testOnly") === true)) || typeof recipientEmail !== "string"
         || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)
         || category.get("isActive") !== true) {
       throw new HttpsError("failed-precondition", "Choose an active authority and category.");
     }
-    validateRouting(routing, authority, categoryId, recipientEmail);
-    if (routing && (authority.get("isActive") !== true ||
+    if (controlled) {
+      if (!smokeIsOpen(smoke, (await transaction.get(pilotRef)).data()) || smoke.issueId !== null) {
+        throw new HttpsError("failed-precondition", "The controlled test is closed or has already saved its one report.");
+      }
+      transaction.update(smokeConfigRef, {issueId: issue.id});
+    } else {
+      validateRouting(routing, authority, categoryId, recipientEmail);
+    }
+    if (!controlled && routing && (authority.get("isActive") !== true ||
         process.env.FUNCTIONS_EMULATOR !== "true" || data.routingBuild != null)) {
       const config = (await transaction.get(pilotRef)).data();
       if (!activePilot(config, uid, data.routingBuild) || !config.authorityIds.includes(authorityId)
@@ -284,6 +349,7 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
       ...(routing ? { routing } : {}),
       status: "pending",
       moderationStatus: "pending_review",
+      ...(controlled ? {testOnly: true} : {}),
       aiAssisted: data.aiAssisted === true,
       voteCount: 0,
       commentCount: 0,
@@ -297,7 +363,8 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
     });
     transaction.create(issue.collection("emailLogs").doc("attempt-1"), {
       recipientEmail,
-      deliveryStatus: "queued",
+      deliveryStatus: controlled ? "held" : "queued",
+      ...(controlled ? {testOnly: true, holdReason: "controlled_smoke_no_delivery"} : {}),
       attemptNo: 1,
       queuedAt: timestamp,
       sentAt: null,
