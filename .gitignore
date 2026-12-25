@@ -53,6 +53,9 @@ app.*.map.json
 /functions-ai/.secret.local
 /functions-submission/.secret.local
 /functions-authority/.secret.local
+/functions-email/.secret
+/functions-email/.secret.*
+/functions-email/node_modules/
 /functions/.env.local
 /.firebase/
 *-debug.log
