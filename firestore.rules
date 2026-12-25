@@ -65,9 +65,9 @@ service cloud.firestore {
 
     match /issues/{issueId} {
       allow read: if canReadIssue(resource.data);
-      allow update: if admin() && validStatusUpdate();
+      allow update: if admin() && resource.data.get('testOnly', false) == false && validStatusUpdate();
 
-      allow update: if admin() && validFeedApproval();
+      allow update: if admin() && resource.data.get('testOnly', false) == false && validFeedApproval();
 
       allow update: if validVoteChange(resource.data, request.resource.data);
 

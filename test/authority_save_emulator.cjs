@@ -419,6 +419,16 @@ async function verifyControlledSmoke({admin, citizen, pilot, inactive, approvedB
     })).status,status);
   }
   if (process.env.FYP_SMOKE_PUBLICATION_GUARD === "true") {
+    const issuePath = `${api}/issues/${issueId}?updateMask.fieldPaths=testOnly`;
+    for (const user of [pilot, citizen, admin]) {
+      for (const fields of [{}, {testOnly:{booleanValue:false}}]) {
+        const response = await fetch(issuePath,{method:"PATCH",headers:{
+          authorization:`Bearer ${user.token}`,"content-type":"application/json",
+        },body:JSON.stringify({fields})});
+        assert.equal(response.status,403,await response.text());
+      }
+    }
+    assert.equal((await issue.get()).get("testOnly"),true);
     const field = (value) => ({stringValue:value});
     const docWrite = (relative, data, timestamp, update = false) => ({
       update:{name:`${root}/${relative}`,fields:Object.fromEntries(Object.entries(data).map(([key,value])=>[key,field(value)]))},
