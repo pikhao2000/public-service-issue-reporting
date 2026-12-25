@@ -41,8 +41,8 @@ async function account(role, status = "active") {
   return { uid: user.uid, auth: { uid: claims.uid, token: claims }, token };
 }
 
-async function fixture({ controlled = false, report = {}, attempt = {} } = {}) {
-  const issue = db.collection("issues").doc(randomUUID());
+async function fixture({ controlled = false, report = {}, attempt = {}, issueId = randomUUID() } = {}) {
+  const issue = db.collection("issues").doc(issueId);
   const selectedAuthority = controlled ? controlledAuthority : authorityId;
   const queue = issue.collection("emailLogs").doc("attempt-1");
   await Promise.all([
@@ -198,8 +198,85 @@ async function main() {
   assert.deepEqual(await call(controlled.data, admin.auth, { mode: "disabled" }), accepted);
   assert.equal(sent.length, 2);
   assert.match(sent[1].message.subject, /^TEST ONLY/);
+  assert.equal(sent[1].message.text,
+    `Synthetic FYP delivery test. No real complaint or action requested. Reference: ${controlled.issue.id}.`);
   assert.deepEqual((await controlled.queue.get()).data(), heldBefore);
   assert.equal((await controlled.issue.collection("emailLogs").get()).size, 1);
+
+  const retest = await fixture({
+    controlled: true, issueId: "fa9e2c66-fbe5-4829-81a6-23ee8f2e7429",
+  });
+  const retestData = { ...retest.data, mode: "controlled_retest" };
+  const retestInbox = "registered-owner@fixture.example.com";
+  const retestConfig = {
+    ...testConfig, mode: "controlled_retest", testIssueId: retest.issue.id,
+    retestRecipient: retestInbox, testExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+  };
+  const retestDelivery = retest.issue.collection("emailDeliveries")
+    .doc(`fyp-controlled_retest-v1-${retest.issue.id}`);
+  const issueBeforeRetest = (await retest.issue.get()).data();
+  const heldBeforeRetest = (await retest.queue.get()).data();
+  const expectRetestBlocked = (data = retestData, config = retestConfig) =>
+    assert.rejects(call(data, admin.auth, config), { code: "failed-precondition" });
+
+  await expectRetestBlocked();
+  const prior = {
+    mode: "controlled_test", authorityId: controlledAuthority, queueAttemptId: "attempt-1",
+    recipientDigest: testConfig.testInboxDigest, status: "failed", reason: "provider_rejected",
+    approvedBy: admin.uid,
+  };
+  for (const invalidPrior of [
+    { status: "uncertain" }, { status: "accepted" }, { reason: "provider_disabled" },
+    { providerMessageId: providerId }, { recipientDigest: "wrong" }, { queueAttemptId: "attempt-2" },
+  ]) {
+    await retest.delivery.set({ ...prior, ...invalidPrior });
+    await expectRetestBlocked();
+  }
+  await retest.delivery.set(prior);
+  for (const invalidConfig of [
+    { retestRecipient: inbox }, { retestRecipient: null }, { retestRecipient: "user@example.com" },
+    { testInboxDigest: createHash("sha256").update(retestInbox).digest("hex") },
+    { testExpiresAt: new Date(1).toISOString() },
+    { testExpiresAt: new Date(Date.now() + 21 * 60_000).toISOString() },
+    { mode: "disabled" }, { from: normalConfig.from },
+  ]) {
+    await expectRetestBlocked(retestData, { ...retestConfig, ...invalidConfig });
+  }
+  await expectRetestBlocked({ ...retestData, issueId: controlled.issue.id },
+    { ...retestConfig, testIssueId: controlled.issue.id });
+  await expectRetestBlocked({ ...retestData, authorityId });
+  await assert.rejects(call({ ...retestData, recipient: retestInbox }, admin.auth, retestConfig),
+    { code: "invalid-argument" });
+  await assert.rejects(call(retestData, citizen.auth, retestConfig), { code: "permission-denied" });
+  assert.equal(sent.length, 2);
+  assert.equal((await retestDelivery.get()).exists, false);
+
+  let releaseRetest;
+  let retestStarted;
+  const retestGate = new Promise((resolve) => { releaseRetest = resolve; });
+  const retestStart = new Promise((resolve) => { retestStarted = resolve; });
+  const liveRetest = call(retestData, admin.auth, retestConfig, async (...args) => {
+    retestStarted();
+    await retestGate;
+    return send(...args);
+  });
+  try {
+    await Promise.race([retestStart, liveRetest]);
+    assert.deepEqual(await call(retestData, admin.auth, retestConfig), { status: "sending" });
+  } finally {
+    releaseRetest();
+  }
+  assert.deepEqual(await liveRetest, accepted);
+  assert.deepEqual(await call(retestData, admin.auth, { mode: "disabled" }), accepted);
+  assert.deepEqual(await call(retest.data, admin.auth, retestConfig), { status: "failed" });
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2].operationId, retestDelivery.id);
+  assert.deepEqual(sent[2].message.to, [retestInbox]);
+  assert.equal((await retestDelivery.get()).get("recipientDigest"),
+    createHash("sha256").update(retestInbox).digest("hex"));
+  assert.deepEqual((await retest.delivery.get()).data(), prior);
+  assert.deepEqual((await retest.issue.get()).data(), issueBeforeRetest);
+  assert.deepEqual((await retest.queue.get()).data(), heldBeforeRetest);
 
   // No real requests: each adapter call receives a fake fetch implementation.
   const priorEmulatorFlag = process.env.FUNCTIONS_EMULATOR;

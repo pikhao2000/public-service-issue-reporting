@@ -3,9 +3,11 @@ const { FieldValue, Timestamp } = require("firebase-admin/firestore");
 const { HttpsError } = require("firebase-functions/v2/https");
 
 const testAuthority = "fyp-controlled-routing-smoke-v1";
+const retestIssueId = "fa9e2c66-fbe5-4829-81a6-23ee8f2e7429";
 const issuePattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const authorityPattern = /^(?!__.*__$)[A-Za-z0-9_-]{1,128}$/;
 const sendingWindowMs = 90_000;
+const reservedMailbox = /(?:\.(?:invalid|test|example|localhost)|@example\.(?:com|net|org))$/i;
 
 function digest(value) {
   return createHash("sha256").update(value).digest("hex");
@@ -42,6 +44,13 @@ function eligibleComplaint(report, queue, authority) {
     queue.get("deliveryStatus") === "queued" && queue.get("holdReason") == null;
 }
 
+function eligiblePriorFailure(prior, originalRecipient) {
+  return prior.get("mode") === "controlled_test" && prior.get("authorityId") === testAuthority &&
+    prior.get("queueAttemptId") === "attempt-1" && prior.get("status") === "failed" &&
+    prior.get("reason") === "provider_rejected" && prior.get("providerMessageId") == null &&
+    prior.get("recipientDigest") === digest(originalRecipient);
+}
+
 function resultFor(record) {
   const { status, providerMessageId } = record.data();
   return providerMessageId ? { status, providerMessageId } : { status };
@@ -56,21 +65,26 @@ async function sendComplaint(request, { db, config, send, now = Date.now }) {
   if (!data || Object.keys(data).length !== 4 || typeof data.issueId !== "string" ||
       !issuePattern.test(data.issueId) || typeof data.authorityId !== "string" ||
       !authorityPattern.test(data.authorityId) || data.confirmSend !== true ||
-      !["complaint", "controlled_test"].includes(data.mode)) {
+      !["complaint", "controlled_test", "controlled_retest"].includes(data.mode)) {
     throw new HttpsError("invalid-argument", "Confirm the report, authority and delivery mode.");
   }
 
-  const controlled = data.mode === "controlled_test";
+  const retest = data.mode === "controlled_retest";
+  const controlled = data.mode !== "complaint";
+  const retestRecipient = retest ? mailbox(config.retestRecipient) : null;
+  const retestConfigured = !retest ||
+    (data.issueId === retestIssueId && retestRecipient && !reservedMailbox.test(retestRecipient));
   const from = mailbox(config.from);
   const testExpiry = Date.parse(config.testExpiresAt);
-  const configured = config.mode === data.mode && from &&
+  const configured = config.mode === data.mode && from && retestConfigured &&
     (controlled ? from === "onboarding@resend.dev" && data.issueId === config.testIssueId &&
       data.authorityId === testAuthority && Number.isFinite(testExpiry) :
       !/@(?:[^@.]+\.)*resend\.dev$/i.test(from));
   const issue = db.doc(`issues/${data.issueId}`);
   const queue = issue.collection("emailLogs");
   const operationId = `fyp-${data.mode}-v1-${data.issueId}`;
-  const delivery = issue.collection("emailDeliveries").doc(operationId);
+  const deliveries = issue.collection("emailDeliveries");
+  const delivery = deliveries.doc(operationId);
   const profile = db.doc(`users/${request.auth.uid}`);
   const authorityRef = db.doc(`authorities/${data.authorityId}`);
 
@@ -93,25 +107,35 @@ async function sendComplaint(request, { db, config, send, now = Date.now }) {
       }
       return { result: resultFor(existing) };
     }
-    if (!configured || (controlled && (testExpiry <= now() || testExpiry - now() > 86_400_000))) {
+    const validityLimit = retest ? 20 * 60_000 : 86_400_000;
+    const time = now();
+    if (!configured || (controlled && (testExpiry <= time || testExpiry - time > validityLimit))) {
       throw new HttpsError("failed-precondition", "Email delivery is disabled for this operation.");
     }
 
     const [report, authority] = await tx.getAll(issue, authorityRef);
     const attempts = await tx.get(queue.limit(2));
     const attempt = attempts.docs[0];
-    const recipient = mailbox(authority.get("complaintEmail"));
+    const originalRecipient = mailbox(authority.get("complaintEmail"));
     if (!report.exists || report.get("authorityId") !== authority.id ||
         attempts.size !== 1 || attempt.id !== "attempt-1" ||
         attempt.get("attemptNo") !== 1 || attempt.get("sentAt") !== null ||
         attempt.get("lastAttemptAt") !== null ||
-        !recipient || /(?:\.(?:invalid|test|example|localhost)|@example\.(?:com|net|org))$/i.test(recipient) ||
-        mailbox(attempt.get("recipientEmail")) !== recipient ||
-        !(controlled ? eligibleTest(report, attempt, authority, config, recipient) :
+        !originalRecipient || reservedMailbox.test(originalRecipient) ||
+        mailbox(attempt.get("recipientEmail")) !== originalRecipient ||
+        !(controlled ? eligibleTest(report, attempt, authority, config, originalRecipient) :
           eligibleComplaint(report, attempt, authority))) {
       throw new HttpsError("failed-precondition", "The report, authority or queued email is ineligible.");
     }
 
+    if (retest) {
+      const prior = await tx.get(deliveries.doc(`fyp-controlled_test-v1-${data.issueId}`));
+      if (retestRecipient === originalRecipient || !eligiblePriorFailure(prior, originalRecipient)) {
+        throw new HttpsError("failed-precondition", "The restricted retest is ineligible.");
+      }
+    }
+
+    const recipient = retest ? retestRecipient : originalRecipient;
     tx.create(delivery, {
       mode: data.mode,
       authorityId: authority.id,
@@ -129,7 +153,7 @@ async function sendComplaint(request, { db, config, send, now = Date.now }) {
   // No report text, precise location, attachment or Citizen fields leave Firebase.
   const message = controlled ? {
     subject: "TEST ONLY — FYP complaint delivery check",
-    text: "Synthetic FYP delivery test. No real complaint or action requested.",
+    text: `Synthetic FYP delivery test. No real complaint or action requested. Reference: ${data.issueId}.`,
   } : {
     subject: "FYP public service complaint notification",
     text: `An administrator verified a public service complaint for your authority. Reference: ${data.issueId}.`,

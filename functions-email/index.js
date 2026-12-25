@@ -10,6 +10,7 @@ const apiKey = defineSecret("RESEND_COMPLAINT_API_KEY");
 
 exports.sendComplaintEmail = onCall({
   region: "us-central1",
+  serviceAccount: "fyp-complaint-email@fypdemo-7745f.iam.gserviceaccount.com",
   minInstances: 0,
   maxInstances: 1,
   concurrency: 1,
@@ -22,6 +23,7 @@ exports.sendComplaintEmail = onCall({
     from: process.env.COMPLAINT_EMAIL_FROM,
     testIssueId: process.env.COMPLAINT_EMAIL_TEST_ISSUE_ID,
     testInboxDigest: process.env.COMPLAINT_EMAIL_TEST_INBOX_SHA256,
+    retestRecipient: process.env.COMPLAINT_EMAIL_RETEST_RECIPIENT,
     testExpiresAt: process.env.COMPLAINT_EMAIL_TEST_EXPIRES_AT,
   },
   send: (message, operationId) => sendWithResend(apiKey.value(), message, operationId),
