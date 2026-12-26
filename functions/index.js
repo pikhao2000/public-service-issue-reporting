@@ -336,37 +336,6 @@ exports.moderateComment = onCall(async (request) => {
   return { commentId: comment.id, moderationStatus: status };
 });
 
-exports.setCitizenAccountStatus = onCall(async (request) => {
-  const uid = requireAdmin(request);
-  const data = request.data || {};
-  const citizen = db.collection("users").doc(documentId(data.userId, "user ID"));
-  const status = data.accountStatus;
-  if (status !== "active" && status !== "suspended") {
-    throw new HttpsError("invalid-argument", "Choose active or suspended.");
-  }
-  const reason = requiredText(data.reason, "reason", 2000);
-  await db.runTransaction(async (transaction) => {
-    const [profile, target] = await transaction.getAll(db.collection("users").doc(uid), citizen);
-    checkAdminProfile(profile);
-    if (target.get("role") !== "citizen") {
-      throw new HttpsError("not-found", "Citizen account not found.");
-    }
-    if (target.get("accountStatus") === status) return;
-    transaction.update(citizen, { accountStatus: status });
-    transaction.create(db.collection("adminLogs").doc(), {
-      adminId: uid,
-      actionType: "set_citizen_account_status",
-      targetType: "user",
-      targetId: citizen.id,
-      reason,
-      previousStatus: target.get("accountStatus"),
-      newStatus: status,
-      createdAt: FieldValue.serverTimestamp(),
-    });
-  });
-  return { userId: citizen.id, accountStatus: status };
-});
-
 function normalizeAddress(address) {
   return address.toLowerCase().normalize("NFKC").replace(/[\p{P}\s]+/gu, " ").trim();
 }
