@@ -73,6 +73,8 @@ for (const row of rows) {
   }
   if (!serviceCategoryIds || !Object.keys(serviceCategoryIds).length
       || Object.entries(serviceCategoryIds).some(([service, category]) => !idValid(service) || !idValid(category))
+      || !sameDistinctValues(row.serviceCodes, Object.keys(serviceCategoryIds))
+      || !sameDistinctValues(row.categoryIds, [...new Set(Object.values(serviceCategoryIds))])
       || !["primary", "escalation"].includes(row.role)
       || (serviceCategoryIds.internet && !idValid(row.providerCode))) missing.push("service or recipient metadata");
   const conflicts = [];
@@ -115,12 +117,19 @@ for (const row of rows) {
   });
 }
 const count = (status) => reports.filter((row) => row.status === status).length;
+function sameDistinctValues(values, expected) {
+  return Array.isArray(values) && values.length === expected.length
+    && new Set(values).size === expected.length && expected.every((value) => values.includes(value));
+}
 console.log(JSON.stringify({
   dryRun: true,
   actualFirestoreOperations: {reads: 0, writes: 0},
   hypothetical: {
     fullSnapshotDocumentReads: snapshot.authorities.length + snapshot.publicAuthorities.length,
     candidatePairPreconditionReads: candidateIds.size * 2,
+    // An initial import reads the Admin profile, both projections, the audit and each category.
+    newImportTransactionReads: reports.reduce((total, report) =>
+      report.status === "new" ? total + 4 + report.projections.public.routing.categoryIds.length : total, 0),
     newPairWrites: count("new") * 2,
     newAuditWritesIfOnePerAuthority: count("new"),
     enrichmentPairWritesIfSeparatelyApproved: count("enrichment_requires_approval") * 2,

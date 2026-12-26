@@ -18,7 +18,8 @@
   "coverageNotes": [
     "Asset-specific codes require citizen confirmation of the managing organization. Internet requires a confirmed subscription. State lists are bounded routing scope, not proof of coverage at every premise.",
     "Partial coverage never produces a confirmed match.",
-    "Category IDs reuse the existing seed IDs."
+    "Category IDs reuse the existing seed IDs.",
+    "Phase 11A additions are offline, inactive and partial. District labels are research context only. No locality-to-jurisdiction mappings were added."
   ],
   "localityMappings": [
     {
@@ -906,6 +907,433 @@
       "serviceCategoryIds": {
         "waste": "sanitation"
       }
+    },
+    {
+      "id": "mbas",
+      "authorityName": "Majlis Bandaraya Alor Setar",
+      "shortName": "MBAS",
+      "organizationType": "city_council",
+      "state": "kedah",
+      "district": "kota-setar",
+      "jurisdiction": "mbas",
+      "coverage": [
+        {
+          "stateCodes": [
+            "kedah"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "mbas",
+          "status": "partial",
+          "sourceUrl": "https://pbt.kedah.gov.my/index.php/2026/07/02/kerja-kerja-penyelenggaraan-lampu-jalan-dan-yang-berkaitan-dengannya-di-hadapan-sekolah-menengah-kebangsaan-sri-ampang-majlis-bandaraya-alor-setar-tarikh-iklan-07-07-2026-13-07-2026/"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "municipal_streetlight"
+      ],
+      "complaintEmail": "aduan@mbas.gov.my",
+      "contactPhone": null,
+      "website": "https://pbt.kedah.gov.my/index.php/majlis-bandaraya-alor-setar/",
+      "complaintPortalUrl": "https://pbt.kedah.gov.my/index.php/aduan-awam-mbas/",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://pbt.kedah.gov.my/index.php/aduan-awam-mbas/",
+      "lastVerified": "2026-12-26",
+      "emailVerificationStatus": "verified",
+      "isActive": false,
+      "serviceCategoryIds": {
+        "municipal_streetlight": "infrastructure"
+      },
+      "coverageLimitations": "Only MBAS-maintained lights in confirmed council jurisdiction. Kota Setar is a locality reference, not a substitute for jurisdiction."
+    },
+    {
+      "id": "mbsp",
+      "authorityName": "Majlis Bandaraya Seberang Perai",
+      "shortName": "MBSP",
+      "organizationType": "city_council",
+      "state": "penang",
+      "district": null,
+      "jurisdiction": "mbsp",
+      "coverage": [
+        {
+          "stateCodes": [
+            "penang"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "mbsp",
+          "status": "partial",
+          "sourceUrl": "https://mbsp.gov.my/index.php/ms/fungsi-majlis/jabatan-kejuruteraan"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "municipal_streetlight",
+        "public_facility"
+      ],
+      "complaintEmail": "aduan@mbsp.gov.my",
+      "contactPhone": "04-269 6969",
+      "website": "https://www.mbsp.gov.my/index.php/en/",
+      "complaintPortalUrl": "https://www.mbsp.gov.my/index.php/en/faq-eng?id=185&view=category",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://www.mbsp.gov.my/index.php/en/faq-eng?id=185&view=category",
+      "lastVerified": "2026-12-26",
+      "emailVerificationStatus": "verified",
+      "isActive": false,
+      "serviceCategoryIds": {
+        "municipal_streetlight": "infrastructure",
+        "public_facility": "infrastructure"
+      },
+      "coverageLimitations": "Seberang Perai mainland only. Mainland administrative districts are not encoded as boundary data. Penang Island remains MBPP scope."
+    },
+    {
+      "id": "mpm-manjung",
+      "authorityName": "Majlis Perbandaran Manjung",
+      "shortName": "MPM",
+      "organizationType": "municipal_council",
+      "state": "perak",
+      "district": "manjung",
+      "jurisdiction": "mpm-manjung",
+      "coverage": [
+        {
+          "stateCodes": [
+            "perak"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "mpm-manjung",
+          "status": "partial",
+          "sourceUrl": "https://www.mpm.gov.my/wp-content/uploads/2023/05/Borang-Aduan-Awam.pdf#page=1"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure",
+        "sanitation"
+      ],
+      "serviceCodes": [
+        "municipal_road",
+        "local_drainage",
+        "public_facility"
+      ],
+      "complaintEmail": "aduan@mpm.gov.my",
+      "contactPhone": null,
+      "website": "https://www.mpm.gov.my/",
+      "complaintPortalUrl": null,
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://www.mpm.gov.my/wp-content/uploads/2023/05/Borang-Aduan-Awam.pdf#page=1",
+      "lastVerified": "2026-12-26",
+      "emailVerificationStatus": "verified",
+      "isActive": false,
+      "serviceCategoryIds": {
+        "municipal_road": "infrastructure",
+        "local_drainage": "sanitation",
+        "public_facility": "infrastructure"
+      },
+      "coverageLimitations": "Council-owned or maintained assets in confirmed Manjung municipal jurisdiction. Neither the district name nor a road address proves ownership."
+    },
+    {
+      "id": "mbpj",
+      "authorityName": "Majlis Bandaraya Petaling Jaya",
+      "shortName": "MBPJ",
+      "organizationType": "city_council",
+      "state": "selangor",
+      "district": "petaling",
+      "jurisdiction": "mbpj",
+      "coverage": [
+        {
+          "stateCodes": [
+            "selangor"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "mbpj",
+          "status": "partial",
+          "sourceUrl": "https://www.mbpj.gov.my/sites/default/files/kapengurusanaduanawam13julai.pdf#page=3"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure",
+        "sanitation"
+      ],
+      "serviceCodes": [
+        "municipal_road",
+        "local_drainage",
+        "waste"
+      ],
+      "complaintEmail": "aduan@mbpj.gov.my",
+      "contactPhone": "03-7954 2020",
+      "website": "https://www.mbpj.gov.my/",
+      "complaintPortalUrl": "https://embpj.mbpj.gov.my/",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://embpj.mbpj.gov.my/Home/ContactUs",
+      "lastVerified": "2026-12-26",
+      "emailVerificationStatus": "verified",
+      "isActive": false,
+      "serviceCategoryIds": {
+        "municipal_road": "infrastructure",
+        "local_drainage": "sanitation",
+        "waste": "sanitation"
+      },
+      "coverageLimitations": "Restrict to verified council assets and collection responsibility. Petaling district includes other councils."
+    },
+    {
+      "id": "mbs",
+      "authorityName": "Majlis Bandaraya Seremban",
+      "shortName": "MBS",
+      "organizationType": "city_council",
+      "state": "negeri-sembilan",
+      "district": "seremban",
+      "jurisdiction": "mbs",
+      "coverage": [
+        {
+          "stateCodes": [
+            "negeri-sembilan"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "mbs",
+          "status": "partial",
+          "sourceUrl": "https://www.mbs.gov.my/ms/soalan-lazim"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure",
+        "sanitation"
+      ],
+      "serviceCodes": [
+        "municipal_streetlight",
+        "municipal_road",
+        "local_drainage",
+        "public_facility"
+      ],
+      "complaintEmail": "aduan@mbs.gov.my",
+      "contactPhone": null,
+      "website": "https://www.mbs.gov.my/",
+      "complaintPortalUrl": "https://mbseremban.spab.gov.my/",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://www.mbs.gov.my/ms/node/6914",
+      "lastVerified": "2026-12-26",
+      "emailVerificationStatus": "verified",
+      "isActive": false,
+      "serviceCategoryIds": {
+        "municipal_streetlight": "infrastructure",
+        "municipal_road": "infrastructure",
+        "local_drainage": "sanitation",
+        "public_facility": "infrastructure"
+      },
+      "coverageLimitations": "Within MBS jurisdiction and for council assets only. Other councils and concessionaires remain separate."
+    },
+    {
+      "id": "mbmb",
+      "authorityName": "Majlis Bandaraya Melaka Bersejarah",
+      "shortName": "MBMB",
+      "organizationType": "city_council",
+      "state": "melaka",
+      "district": null,
+      "jurisdiction": "mbmb",
+      "coverage": [
+        {
+          "stateCodes": [
+            "melaka"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "mbmb",
+          "status": "partial",
+          "sourceUrl": "https://www.mbmb.gov.my/en/directory/jabatan-kejuruteraan"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure",
+        "sanitation"
+      ],
+      "serviceCodes": [
+        "municipal_road",
+        "local_drainage"
+      ],
+      "complaintEmail": "aduan@mbmb.gov.my",
+      "contactPhone": null,
+      "website": "https://www.mbmb.gov.my/",
+      "complaintPortalUrl": null,
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://www.mbmb.gov.my/ms/aduan-maklum-balas",
+      "lastVerified": "2026-12-26",
+      "emailVerificationStatus": "verified",
+      "isActive": false,
+      "serviceCategoryIds": {
+        "municipal_road": "infrastructure",
+        "local_drainage": "sanitation"
+      },
+      "coverageLimitations": "Only MBMB-managed roads and urban drains. Neither Melaka state nor Melaka Tengah is proof of council jurisdiction."
+    },
+    {
+      "id": "mpku",
+      "authorityName": "Majlis Perbandaran Kulai",
+      "shortName": "MPKu",
+      "organizationType": "municipal_council",
+      "state": "johor",
+      "district": "kulai",
+      "jurisdiction": "mpku",
+      "coverage": [
+        {
+          "stateCodes": [
+            "johor"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "mpku",
+          "status": "partial",
+          "sourceUrl": "https://mpku.gov.my/storage/app/uploads/public/695/5d0/2a6/6955d02a681fa101989686.pdf#page=103"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "public_facility"
+      ],
+      "complaintEmail": "aduan.mpku@johor.gov.my",
+      "contactPhone": null,
+      "website": "https://www.mpku.gov.my/",
+      "complaintPortalUrl": "https://www.mpku.gov.my/aduan",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://www.mpku.gov.my/storage/app/uploads/public/695/5d0/b0d/6955d0b0d7f0c191074299.pdf#page=16",
+      "lastVerified": "2026-12-26",
+      "emailVerificationStatus": "verified",
+      "isActive": false,
+      "serviceCategoryIds": {
+        "public_facility": "infrastructure"
+      },
+      "coverageLimitations": "Council public facilities only. The official bulletin lists the email and the current portal lists intake forms. Reconfirm the bulletin channel before activation. Kulai district does not establish council ownership."
+    },
+    {
+      "id": "mbk-kuantan",
+      "authorityName": "Majlis Bandaraya Kuantan",
+      "shortName": "MBK",
+      "organizationType": "city_council",
+      "state": "pahang",
+      "district": "kuantan",
+      "jurisdiction": "mbk-kuantan",
+      "coverage": [
+        {
+          "stateCodes": [
+            "pahang"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "mbk-kuantan",
+          "status": "partial",
+          "sourceUrl": "https://mbk.gov.my/portal/info-jabatan-bahagian-mbk/"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "municipal_road"
+      ],
+      "complaintEmail": "aduan@mbk.gov.my",
+      "contactPhone": "09-512 1555",
+      "website": "https://mbk.gov.my/portal/",
+      "complaintPortalUrl": "https://mbk.spab.gov.my/",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://mbk.gov.my/portal/hubungi-kami/",
+      "lastVerified": "2026-12-26",
+      "emailVerificationStatus": "verified",
+      "isActive": false,
+      "serviceCategoryIds": {
+        "municipal_road": "infrastructure"
+      },
+      "coverageLimitations": "Only MBK municipal roads. Separate owners operate some roads within Kuantan district."
+    },
+    {
+      "id": "mdt-tumpat",
+      "authorityName": "Majlis Daerah Tumpat",
+      "shortName": "MDT",
+      "organizationType": "district_council",
+      "state": "kelantan",
+      "district": "tumpat",
+      "jurisdiction": "mdt-tumpat",
+      "coverage": [
+        {
+          "stateCodes": [
+            "kelantan"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "mdt-tumpat",
+          "status": "partial",
+          "sourceUrl": "https://mdtumpat.kelantan.gov.my/index.php?catid=110&id=260%3Aakta&view=article"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure",
+        "sanitation"
+      ],
+      "serviceCodes": [
+        "municipal_road",
+        "local_drainage"
+      ],
+      "complaintEmail": "mdtumpat@kelantan.gov.my",
+      "contactPhone": null,
+      "website": "https://mdtumpat.kelantan.gov.my/",
+      "complaintPortalUrl": "https://mdtumpat.kelantan.gov.my/index.php/info-rakyat/perkhidmatan/aduan-rakyat",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://mdtumpat.kelantan.gov.my/index.php/info-rakyat/perkhidmatan/aduan-rakyat",
+      "lastVerified": "2026-12-26",
+      "emailVerificationStatus": "verified",
+      "isActive": false,
+      "serviceCategoryIds": {
+        "municipal_road": "infrastructure",
+        "local_drainage": "sanitation"
+      },
+      "coverageLimitations": "Council assets only. The council publishes an intake format requesting identifying details. Keep inactive until a privacy-compatible intake path is confirmed."
+    },
+    {
+      "id": "dbkl",
+      "authorityName": "Dewan Bandaraya Kuala Lumpur",
+      "shortName": "DBKL",
+      "organizationType": "city_council",
+      "state": "kuala-lumpur",
+      "district": null,
+      "jurisdiction": "dbkl",
+      "coverage": [
+        {
+          "stateCodes": [
+            "kuala-lumpur"
+          ],
+          "districtCode": null,
+          "jurisdictionCode": "dbkl",
+          "status": "partial",
+          "sourceUrl": "https://www.dbkl.gov.my/files/laporan-tahunan-dbkl-2023_final.pdf#page=394"
+        }
+      ],
+      "categoryIds": [
+        "infrastructure"
+      ],
+      "serviceCodes": [
+        "municipal_road",
+        "public_facility"
+      ],
+      "complaintEmail": "callcentre@dbkl.gov.my",
+      "contactPhone": "1-800-88-3255",
+      "website": "https://www.dbkl.gov.my/",
+      "complaintPortalUrl": "https://adukl.dbkl.gov.my/",
+      "role": "primary",
+      "providerCode": null,
+      "sourceUrl": "https://adukl.dbkl.gov.my/",
+      "lastVerified": "2026-12-26",
+      "emailVerificationStatus": "verified",
+      "isActive": false,
+      "serviceCategoryIds": {
+        "municipal_road": "infrastructure",
+        "public_facility": "infrastructure"
+      },
+      "coverageLimitations": "Council services in Kuala Lumpur only. Keep road ownership confirmation. Greater Kuala Lumpur, Selangor and Putrajaya are outside this row."
     }
   ],
   "excluded": [
@@ -940,14 +1368,54 @@
       "sourceUrl": "https://airperlis.com.my/faq/"
     },
     {
-      "name": "Dewan Bandaraya Kuala Lumpur",
-      "reason": "Official road complaints listed as portal and phone. No organizational mailbox verified for this service.",
-      "sourceUrl": "https://www.dbkl.gov.my/en/departments/jabatan-kejuruteraan-awam-dan-saliran"
-    },
-    {
       "name": "Majlis Bandaraya Johor Bahru",
       "reason": "Official public complaint page directs users to SISPAA and phone messaging. General information email is not designated for complaints.",
       "sourceUrl": "https://www.mbjb.gov.my/ms/aduan-maklumbalas"
+    },
+    {
+      "name": "Majlis Perbandaran Kangar",
+      "reason": "Public complaint form identified. No eligible, published organizational mailbox confirmed.",
+      "sourceUrl": "https://www.mpkangar.gov.my/ms/aduan"
+    },
+    {
+      "name": "Majlis Perbandaran Kulim",
+      "reason": "A 2022 official bulletin publishes a complaint email. Current Kulim Support Centre directs complaints to its portal. Reconfirm continued use of the email first.",
+      "sourceUrl": "https://ksc.mpkk.gov.my/"
+    },
+    {
+      "name": "Majlis Bandaraya Ipoh",
+      "reason": "Official complaint site directs users to the online system. The council general address has no confirmed complaint designation.",
+      "sourceUrl": "https://www.mbi.gov.my/hubungi/maklumbalas%2C-aduan-dan-integriti"
+    },
+    {
+      "name": "Majlis Bandaraya Iskandar Puteri",
+      "reason": "Official complaint channels list call centre and SISPAA. The general footer address has no complaint designation.",
+      "sourceUrl": "https://www.mbip.gov.my/pengumuman/perkhidmatan/perkhidmatan/aduan"
+    },
+    {
+      "name": "Majlis Bandaraya Kuala Terengganu",
+      "reason": "Current notice directs council service complaints to SISPAA. A general address is insufficient.",
+      "sourceUrl": "https://www.mbkt.gov.my/en/node/2320"
+    },
+    {
+      "name": "Majlis Perbandaran Kemaman",
+      "reason": "Council directs service complaints to the complaint system or WhatsApp. The portal footer email is general.",
+      "sourceUrl": "https://mpk.terengganu.gov.my/ms/mpk/pusat-media/pengumuman/makluman-kesilapan-penggunaan-borang-maklumbalas"
+    },
+    {
+      "name": "Majlis Perbandaran Kota Bharu Bandar Raya Islam",
+      "reason": "General email and a separate online complaints channel found. No verified service complaint mailbox.",
+      "sourceUrl": "https://mpkbbri.kelantan.gov.my/index.php/hubungi-kami/hubungi-kami-alamat"
+    },
+    {
+      "name": "Majlis Daerah Gua Musang",
+      "reason": "Public complaints use the state portal or PBTCare. Integrity channels are outside municipal complaint scope.",
+      "sourceUrl": "https://mdgm.kelantan.gov.my/index.php/rakyat/perkhidmatan/aduan"
+    },
+    {
+      "name": "Syarikat Air Negeri Sembilan",
+      "reason": "No eligible complaint mailbox confirmed from the official material reviewed.",
+      "sourceUrl": "https://www.sainswater.com/"
     }
   ]
 }

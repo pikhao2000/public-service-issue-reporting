@@ -15,6 +15,7 @@ void main() {
           as Map<String, dynamic>;
   final rows = (directory['authorities'] as List).cast<Map<String, dynamic>>();
   final options = rows.map(AuthorityOption.fromJson).toList();
+  final proposedRows = rows.where((row) => row['coverageLimitations'] != null);
   final mappings = [
     for (final mapping in directory['localityMappings'] as List)
       LocalityJurisdiction(
@@ -41,7 +42,7 @@ void main() {
   final matcher = AuthorityMatcher([
     ...options,
     councilFixture('kulim', 'kedah'),
-    councilFixture('dbkl', 'kuala-lumpur'),
+    councilFixture('dbkl-fixture', 'kuala-lumpur'),
     councilFixture('johor-bahru', 'johor'),
     councilFixture('ppj-fixture', 'putrajaya'),
   ], localityMappings: mappings);
@@ -75,10 +76,7 @@ void main() {
       options.map((entry) => entry.name.toLowerCase()).toSet(),
       hasLength(options.length),
     );
-    expect(
-      options.every((entry) => entry.hasEligibleEmail && entry.isActive),
-      isTrue,
-    );
+    expect(options.every((entry) => entry.hasEligibleEmail), isTrue);
     for (final (index, row) in rows.indexed) {
       final entry = options[index];
       expect(entry.id, matches(r'^[a-z0-9]+(?:-[a-z0-9]+)*$'));
@@ -121,6 +119,75 @@ void main() {
       options.map((entry) => entry.name).toSet().intersection(excluded.toSet()),
       isEmpty,
     );
+  });
+
+  test('new council proposals stay inactive and partial in each state', () {
+    expect(proposedRows, isNotEmpty);
+    for (final row in proposedRows) {
+      final proposal = AuthorityOption.fromJson(row);
+      expect(proposal.isActive, isFalse, reason: proposal.id);
+      expect(row['routingRequired'], isNull);
+      expect(row['routingAvailable'], isNull);
+      final location = RoutingLocation(
+        stateCode: row['state'] as String,
+        jurisdictionCode: row['jurisdiction'] as String,
+      );
+      final activeFixture = AuthorityOption.fromJson({
+        ...row,
+        'isActive': true,
+      });
+      for (final service in proposal.serviceCodes) {
+        AuthorityMatch match(AuthorityOption authority) =>
+            AuthorityMatcher([authority]).match(
+              location: location,
+              categoryId: proposal.serviceCategoryIds[service]!,
+              serviceCode: service,
+            );
+        expect(match(proposal).fallback, RoutingFallback.noVerifiedMatch);
+        expect(match(activeFixture).fallback, RoutingFallback.confirmCoverage);
+        expect(match(activeFixture).primary, isEmpty);
+      }
+    }
+  });
+
+  test('multiple primary recipients stay selectable only in their scope', () {
+    final fixture = AuthorityMatcher([
+      councilFixture('mps-sepang', 'selangor'),
+      AuthorityOption(
+        id: 'another-primary',
+        name: 'Another primary',
+        categoryIds: const {'infrastructure'},
+        serviceCodes: const {'municipal_streetlight'},
+        coverage: const [
+          AuthorityCoverage(
+            stateCodes: {'selangor'},
+            districtCode: 'sepang',
+            jurisdictionCode: 'mps-sepang',
+          ),
+        ],
+        complaintEmail: 'complaints@fixture.test',
+        emailVerified: true,
+        isActive: true,
+      ),
+    ]);
+    AuthorityMatch match(String districtCode) => fixture.match(
+      location: RoutingLocation(
+        stateCode: 'selangor',
+        districtCode: districtCode,
+        jurisdictionCode: 'mps-sepang',
+      ),
+      categoryId: 'infrastructure',
+      serviceCode: 'municipal_streetlight',
+    );
+    final eligible = match('sepang');
+    expect(
+      ids(eligible.primary),
+      unorderedEquals(['mps-sepang', 'another-primary']),
+    );
+    expect(eligible.escalation, isEmpty);
+    expect(eligible.retainSelection('another-primary'), 'another-primary');
+    expect(ids(match('gombak').primary), ['mps-sepang']);
+    expect(match('gombak').retainSelection('another-primary'), isNull);
   });
 
   test(
