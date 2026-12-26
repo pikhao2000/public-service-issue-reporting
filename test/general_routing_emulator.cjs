@@ -1,0 +1,217 @@
+const assert = require("node:assert/strict");
+const { randomUUID } = require("node:crypto");
+const { createRequire } = require("node:module");
+const path = require("node:path");
+const { authorityFingerprint } = require("../functions-submission/general_routing");
+
+const project = "demo-fyp-routing";
+assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, "127.0.0.1:19099");
+assert.equal(process.env.FIRESTORE_EMULATOR_HOST, "127.0.0.1:18085");
+const local = createRequire(path.join(process.env.FYP_ROUTING_EMULATOR_WORKSPACE, "functions-submission/package.json"));
+local("firebase-admin/app").initializeApp({ projectId: project });
+const auth = local("firebase-admin/auth").getAuth();
+const db = local("firebase-admin/firestore").getFirestore();
+const root = `http://127.0.0.1:18085/v1/projects/${project}/databases/(default)/documents`;
+
+async function account(role = "citizen", accountStatus = "active") {
+  const email = `${randomUUID()}@example.test`;
+  const password = randomUUID();
+  const { uid } = await auth.createUser({ email, password });
+  if (role === "admin") await auth.setCustomUserClaims(uid, { admin: true });
+  await db.doc(`users/${uid}`).set({ role, accountStatus });
+  const response = await fetch("http://127.0.0.1:19099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake-api-key", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password, returnSecureToken: true }),
+  });
+  assert.equal(response.status, 200);
+  return { uid, headers: { authorization: `Bearer ${(await response.json()).idToken}` } };
+}
+
+async function call(name, user, data, expected = 200) {
+  const response = await fetch(`http://127.0.0.1:15001/${project}/us-central1/${name}`, {
+    method: "POST", headers: { "content-type": "application/json", ...user?.headers },
+    body: JSON.stringify({ data }),
+  });
+  const body = await response.json();
+  assert.equal(response.status, expected, JSON.stringify(body));
+  return body.result;
+}
+
+const boundary = JSON.stringify({
+  type: "Polygon",
+  coordinates: [
+    [[101, 2], [102, 2], [101, 3], [101, 2]],
+    [[101.2, 2.2], [101.3, 2.2], [101.2, 2.3], [101.2, 2.2]],
+  ],
+});
+const legacyId = "phase11b-legacy";
+const councilId = "phase11b-council";
+const providerId = "phase11b-internet";
+const partialId = "phase11b-partial";
+const revision = "general-fixture-v1";
+const selection = {
+  stateCode: "selangor", districtCode: "fixture-district", jurisdictionCode: "fixture-area",
+  serviceCode: "municipal_streetlight", providerCode: null, role: "primary",
+};
+
+function authority(authorityName, status, service, providerCode = null, isActive = false) {
+  return {
+    authorityName, isActive, complaintEmail: "reports@phase11.example.org",
+    routing: {
+      emailEligible: true, emailVerificationStatus: "verified",
+      verificationSource: "https://example.test/fixture-email-evidence", lastVerified: "2026-12-23",
+      role: "primary", providerCode, serviceCategoryIds: { [service]: "infrastructure" },
+      coverage: [{ stateCodes: ["selangor"], districtCode: selection.districtCode, jurisdictionCode: selection.jurisdictionCode, status }],
+    },
+  };
+}
+
+async function main() {
+  const [citizen, second, inactive, admin, inactiveAdmin] = await Promise.all([
+    account(), account(), account("citizen", "inactive"), account("admin"), account("admin", "inactive"),
+  ]);
+  const pilot = db.doc("routingConfig/pilot");
+  const config = db.doc("routingConfig/general");
+  const category = db.doc("categories/infrastructure");
+  await pilot.set({ enabled: false });
+  await category.set({ categoryName: "Infrastructure", isActive: true });
+  const council = authority("Synthetic routing council", "verified", selection.serviceCode);
+  const provider = authority("Synthetic internet provider", "verified", "internet", "fixture-isp");
+  const partial = authority("Synthetic partial council", "partial", selection.serviceCode);
+  const legacy = authority("Synthetic legacy council", "verified", selection.serviceCode, null, true);
+  const directory = [[councilId, council], [providerId, provider], [partialId, partial], [legacyId, legacy]];
+  for (const [id, entry] of directory) {
+    await db.doc(`authorities/${id}`).set(entry);
+    await db.doc(`publicAuthorities/${id}`).set({ authorityName: entry.authorityName, isActive: entry.isActive });
+  }
+  const approved = ([authorityId, entry]) => ({
+    authorityId, stateCode: selection.stateCode, districtCode: selection.districtCode,
+    jurisdictionCode: selection.jurisdictionCode, serviceCodes: Object.keys(entry.routing.serviceCategoryIds),
+    boundary: JSON.stringify({ ...JSON.parse(boundary), privateReviewNote: "synthetic private note" }),
+    boundarySource: "https://example.test/synthetic-boundary",
+    authorityFingerprint: authorityFingerprint(entry),
+  });
+  const fixture = { enabled: true, revision, approvals: directory.slice(0, 3).map(approved) };
+  const readiness = (user, data = {}, code = 200) =>
+    call("submitIssue", user, { action: "routingReadiness", routingProtocol: 2, ...data }, code);
+  const rollback = (user, value = revision, status = 200) =>
+    call("saveAuthority", user, { operation: "disableGeneralRouting", revision: value }, status);
+  const draft = {
+    requestId: randomUUID(), authorityId: councilId, categoryId: "infrastructure",
+    title: "Synthetic general report", description: "Emulator fixture only", address: "Synthetic address",
+    location: { latitude: 2.1, longitude: 101.1 }, routing: selection, generalRoutingRevision: revision,
+  };
+  const submit = (user, data = {}, status = 200) => call("submitIssue", user, { ...draft, ...data }, status);
+  const reject = (data, status = 400) => submit(citizen, { requestId: randomUUID(), ...data }, status);
+  assert.equal((await readiness(citizen)).mode, "disabled");
+  await readiness(null, {}, 401);
+  await readiness(inactive, {}, 403);
+  await readiness(admin, {}, 403);
+  await reject({});
+
+  await config.set(fixture);
+  for (const user of [citizen, second]) {
+    const result = await readiness(user);
+    assert.equal(result.mode, "general");
+    assert.equal(result.revision, revision);
+    assert.deepEqual(result.authorities.map(({ id }) => id), [councilId, providerId]);
+    assert.ok(result.authorities.every((entry) => entry.boundary === boundary));
+    assert.doesNotMatch(JSON.stringify(result), /complaintEmail|verificationSource|boundarySource|authorityFingerprint|privateReviewNote|reports@/);
+  }
+  const oldClient = await call("submitIssue", citizen, { action: "routingReadiness" });
+  assert.deepEqual(oldClient, { authorities: [] });
+  for (const [id, status] of [[legacyId, 200], [councilId, 403]]) {
+    assert.equal((await fetch(`${root}/publicAuthorities/${id}`, { headers: citizen.headers })).status, status);
+  }
+  for (const user of [citizen, admin]) {
+    assert.equal((await fetch(`${root}/routingConfig/general`, { headers: user.headers })).status, 403);
+    assert.equal((await fetch(`${root}/routingConfig/general?updateMask.fieldPaths=enabled`, {
+      method: "PATCH", headers: { ...user.headers, "content-type": "application/json" },
+      body: JSON.stringify({ fields: { enabled: { booleanValue: false } } }),
+    })).status, 403);
+  }
+  assert.equal((await fetch(`${root}/authorities/${councilId}`, { headers: citizen.headers })).status, 403);
+  await rollback(null, revision, 401);
+  await rollback(second, revision, 403);
+  await rollback(inactiveAdmin, revision, 403);
+  await rollback(admin, "stale-revision", 400);
+
+  const build = "synthetic-compatibility-build";
+  await pilot.set({ enabled: true, supportedBuilds: [build], citizenUids: [citizen.uid], stateCodes: ["selangor"], authorityIds: [legacyId] });
+  assert.equal((await readiness(citizen, { routingBuild: build })).mode, "pilot");
+  assert.equal((await readiness(second, { routingBuild: build })).mode, "unavailable");
+  await reject({});
+  await pilot.update({ enabled: false });
+
+  await reject({ generalRoutingRevision: "stale-revision" });
+  await reject({ generalRoutingRevision: undefined, routingBuild: build });
+  await reject({ generalRoutingRevision: undefined, routing: undefined });
+  await reject({ authorityId: partialId });
+  await reject({ authorityId: legacyId });
+  await reject({ routing: { ...selection, stateCode: "penang" } });
+  await reject({ routing: { ...selection, jurisdictionCode: "unrelated" } });
+  await reject({ routing: { ...selection, districtCode: "wrong-district" } });
+  await reject({ routing: { ...selection, role: "escalation" } });
+  await reject({ authorityId: providerId, routing: { ...selection, serviceCode: "internet" } });
+  for (const location of [null, { latitude: 2.9, longitude: 101.9 },
+    { latitude: 2.21, longitude: 101.21 }, { latitude: 2, longitude: 101.4 }]) {
+    await reject({ location });
+  }
+
+  const authorityRef = db.doc(`authorities/${councilId}`);
+  await authorityRef.update({ complaintEmail: "changed@phase11.example.org" });
+  assert.deepEqual((await readiness(citizen)).authorities.map(({ id }) => id), [providerId]);
+  await reject({});
+  await authorityRef.set(council);
+  await category.update({ isActive: false });
+  assert.equal((await readiness(citizen)).mode, "unavailable");
+  await reject({});
+  await category.update({ isActive: true });
+  await config.update({ approvals: [{ ...fixture.approvals[0], boundary: '{"type":"Polygon","coordinates":[]}' }] });
+  assert.equal((await readiness(citizen)).mode, "unavailable");
+  await reject({});
+  await config.set(fixture);
+
+  const saved = await submit(citizen, { recipientEmail: "untrusted@phase11.example.org" });
+  assert.deepEqual(await submit(citizen), saved);
+  await submit(second, {}, 409);
+  await submit(citizen, { location: { latitude: 2.11, longitude: 101.1 } }, 409);
+  await submit(second, {
+    requestId: randomUUID(), authorityId: providerId,
+    routing: { ...selection, serviceCode: "internet", providerCode: "fixture-isp" },
+  });
+  const report = db.doc(`issues/${saved.issueId}`);
+  const stored = (await report.get()).data();
+  assert.deepEqual(stored.routing, selection);
+  assert.equal(stored.generalRoutingRevision, revision);
+  assert.equal(stored.status, "pending");
+  assert.equal(stored.moderationStatus, "pending_review");
+  const mail = await report.collection("emailLogs").get();
+  assert.equal(mail.size, 1);
+  assert.equal(mail.docs[0].get("recipientEmail"), council.complaintEmail);
+  assert.equal(mail.docs[0].get("deliveryStatus"), "queued");
+  assert.equal((await report.collection("statusLogs").get()).size, 1);
+  assert.equal((await fetch(`${root}/issues/${saved.issueId}`, { headers: second.headers })).status, 403);
+
+  const [disabled, duplicate] = await Promise.all([rollback(admin), rollback(admin)]);
+  assert.deepEqual(disabled, duplicate);
+  const audit = await db.doc(`adminLogs/${disabled.auditId}`).get();
+  assert.equal(audit.get("actionType"), "disable_general_routing");
+  assert.equal(audit.get("revision"), revision);
+  assert.equal(audit.get("adminId"), admin.uid);
+  assert.equal((await db.collection("adminLogs").where("targetId", "==", "general").get()).size, 1);
+  assert.deepEqual((await config.get()).data(), { ...fixture, enabled: false });
+  assert.equal((await readiness(second)).mode, "disabled");
+  await reject({});
+  assert.deepEqual(await submit(citizen), saved);
+  assert.equal((await report.collection("emailLogs").get()).size, 1);
+  assert.deepEqual((await authorityRef.get()).data(), council);
+  await submit(second, { requestId: randomUUID(), authorityId: legacyId, routing: undefined, generalRoutingRevision: undefined });
+
+  console.log("General routing emulator checks passed: modes, ordinary Citizens, projection privacy, forged and stale selections, private submissions, same-ID retry, legacy compatibility, and audited rollback.");
+}
+
+main().catch((error) => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

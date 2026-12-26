@@ -115,7 +115,22 @@ class _HomePageState extends State<HomePage> {
       if (loading.isActive) navigator.removeRoute(loading);
       if (!canOpen) return;
     }
-    final pilot = readiness;
+    if (readiness?.mode == RoutingMode.unavailable) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not check available authorities. Try opening the report form again.',
+          ),
+        ),
+      );
+      return;
+    }
+    final routing = switch (readiness?.mode) {
+      RoutingMode.pilot || RoutingMode.general => readiness,
+      _ => null,
+    };
+    final localRouting =
+        readiness == null && FirebaseBackend.localAuthorityRouting;
     final random = Random.secure();
     final requestId = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replaceAllMapped(
       RegExp('[xy]'),
@@ -125,19 +140,22 @@ class _HomePageState extends State<HomePage> {
     final issue = await navigator.push<Issue>(
       MaterialPageRoute(
         builder: (context) => ReportIssuePage(
-          loadRoutingAuthorities: pilot != null
-              ? () async => pilot.authorities
-              : FirebaseBackend.localAuthorityRouting
+          routingBoundaries: routing?.mode == RoutingMode.general
+              ? routing!.boundaries
+              : null,
+          loadRoutingAuthorities: routing != null
+              ? () async => routing.authorities
+              : localRouting
               ? backend?.routingAuthorities
               : null,
           loadOptions: backend == null
               ? null
               : () => Future.wait([
-                  if (pilot != null)
-                    Future.value(pilot.categories)
+                  if (routing != null)
+                    Future.value(routing.categories)
                   else
                     backend.activeOptions('categories', 'categoryName'),
-                  if (pilot != null || FirebaseBackend.localAuthorityRouting)
+                  if (routing != null || localRouting)
                     Future.value(<String, String>{})
                   else
                     backend.activeOptions('publicAuthorities', 'authorityName'),
@@ -145,7 +163,11 @@ class _HomePageState extends State<HomePage> {
           checkDuplicates: backend?.potentialDuplicates,
           onSubmit: backend == null
               ? null
-              : (issue) => backend.submitReport(requestId, issue),
+              : (issue) => backend.submitReport(
+                  requestId,
+                  issue,
+                  generalRoutingRevision: routing?.revision,
+                ),
         ),
       ),
     );

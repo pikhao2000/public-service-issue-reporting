@@ -8,6 +8,7 @@ import 'package:geocoding/geocoding.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'package:issue_report/models/authority_option.dart';
 import 'package:issue_report/models/issue.dart';
+import 'package:issue_report/models/routing_boundary.dart';
 import 'package:issue_report/screens/home_page.dart';
 import 'package:issue_report/screens/report_issue_page.dart';
 import 'package:issue_report/services/authority_matcher.dart';
@@ -156,7 +157,7 @@ void main() {
     },
   );
 
-  testWidgets('unavailable readiness opens one legacy report form', (
+  testWidgets('disabled readiness opens one legacy report form', (
     tester,
   ) async {
     final backend = _ReadinessBackend();
@@ -166,10 +167,57 @@ void main() {
     await tester.tap(find.text('Report'), warnIfMissed: false);
     await tester.pump(const Duration(milliseconds: 350));
     expect(backend.requests, 1);
-    backend.result.complete(null);
+    backend.result.complete(
+      FirebaseBackend.decodeRoutingReadiness({
+        'mode': 'disabled',
+        'authorities': [],
+      }),
+    );
     await tester.pumpAndSettle();
     expect(find.text('Report an Issue'), findsOneWidget);
     expect(find.text('Municipal Council'), findsOneWidget);
+  });
+
+  testWidgets('unavailable readiness does not silently open the legacy form', (
+    tester,
+  ) async {
+    final backend = _ReadinessBackend();
+    await tester.pumpWidget(MaterialApp(home: HomePage(backend: backend)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Report'));
+    await tester.pump(const Duration(milliseconds: 350));
+    backend.result.complete(
+      FirebaseBackend.decodeRoutingReadiness({
+        'mode': 'unavailable',
+        'authorities': [],
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Could not check available authorities'),
+      findsOneWidget,
+    );
+    expect(find.text('Report an Issue'), findsNothing);
+  });
+
+  test('general readiness requires a reviewed boundary for each recipient', () {
+    final data = androidReadiness();
+    final row = (data['authorities'] as List).single as Map;
+    final routing = row['routing'] as Map;
+    routing['coverage'] = [(routing['coverage'] as List).first];
+    data['mode'] = 'general';
+    data['revision'] = 'synthetic-v1';
+    expect(FirebaseBackend.decodeRoutingReadiness(data), isNull);
+    row['boundary'] =
+        '{"type":"Polygon","coordinates":[[[1,1],[4,1],[1,4],[1,1]],[[2,2],[2.5,2],[2,2.5],[2,2]]]}';
+    final result = FirebaseBackend.decodeRoutingReadiness(data)!;
+    final boundary = result.boundaries.values.single;
+    expect(result.mode, RoutingMode.general);
+    expect(result.revision, 'synthetic-v1');
+    expect(boundary.contains(latitude: 1.2, longitude: 1.2), isTrue);
+    expect(boundary.contains(latitude: 2.1, longitude: 2.1), isFalse);
+    expect(boundary.contains(latitude: 1.0, longitude: 1.2), isFalse);
+    expect(boundary.contains(latitude: 3.2, longitude: 3.2), isFalse);
   });
 
   test('Android callable codec preserves verified and partial coverage', () {
@@ -279,6 +327,7 @@ void main() {
     Future<List<Placemark>> Function(double, double)? lookupAddress,
     bool stubAi = false,
     bool pilotOnly = false,
+    Map<String, RoutingBoundary>? routingBoundaries,
     Future<void> Function(Issue)? onSubmit,
   }) async {
     tester.view.physicalSize = const Size(1080, 2350);
@@ -288,6 +337,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: ReportIssuePage(
+          routingBoundaries: routingBoundaries,
           loadOptions: () async => [
             {'infrastructure': 'Infrastructure', 'sanitation': 'Sanitation'},
             <String, String>{},
@@ -318,6 +368,49 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('general routing filters the confirmed pin and retains the draft', (
+    tester,
+  ) async {
+    var picks = 0;
+    final boundary = RoutingBoundary.parse(
+      '{"type":"Polygon","coordinates":[[[101.64,2.91],[101.68,2.91],[101.64,2.95],[101.64,2.91]]]}',
+    );
+    await openReport(
+      tester,
+      routingBoundaries: {sepang.id: boundary},
+      pickLocation: (_) async => switch (picks++) {
+        0 => const LatLng(2.92, 101.65),
+        1 => const LatLng(2.921, 101.651),
+        _ => const LatLng(2.93, 101.69),
+      },
+      lookupAddress: (_, _) async => [
+        const Placemark(
+          street: 'Synthetic Street',
+          administrativeArea: 'Selangor',
+        ),
+      ],
+    );
+    await tester.enterText(find.byType(TextFormField).first, 'Synthetic draft');
+    await choose(tester, 'Category', 'Infrastructure');
+    await tester.tap(find.text('Pin on map'));
+    await tester.pumpAndSettle();
+    await choose(tester, 'Service type', 'Municipal streetlight');
+    await choose(tester, selector, sepang.name);
+    await tester.tap(find.textContaining('Change pin'));
+    await tester.pumpAndSettle();
+    expect(find.text(sepang.name), findsWidgets);
+    await tester.tap(find.textContaining('Change pin'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('No verified authority covers this map pin.'),
+      findsOneWidget,
+    );
+    expect(find.text(sepang.name), findsNothing);
+    expect(find.text(putrajaya.name), findsNothing);
+    expect(find.text('Municipal Council'), findsNothing);
+    expect(find.text('Synthetic draft'), findsOneWidget);
+  });
 
   testWidgets(
     'valid no-match keeps routed form and restores eligible options',

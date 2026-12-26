@@ -3,12 +3,19 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_storage/firebase_storage.dart';
+import 'package:flutter/foundation.dart';
 import '../models/issue.dart';
 import '../models/authority_option.dart';
+import '../models/routing_boundary.dart';
+
+enum RoutingMode { disabled, unavailable, pilot, general }
 
 typedef RoutingReadiness = ({
   List<AuthorityOption> authorities,
   Map<String, String> categories,
+  RoutingMode mode,
+  Map<String, RoutingBoundary> boundaries,
+  String? revision,
 });
 
 class FirebaseBackend {
@@ -19,12 +26,23 @@ class FirebaseBackend {
   static const _routingBuild = String.fromEnvironment(
     'AUTHORITY_ROUTING_BUILD',
   );
+  static const _localGeneralRouting =
+      bool.fromEnvironment('LOCAL_FIREBASE') &&
+      bool.fromEnvironment('LOCAL_GENERAL_ROUTING');
 
   Future<RoutingReadiness?> productionRoutingPilot() async {
-    if (_routingBuild.isEmpty || const bool.fromEnvironment('LOCAL_FIREBASE')) {
+    if (const bool.fromEnvironment('LOCAL_FIREBASE') && !_localGeneralRouting) {
       return null;
     }
-    return requestRoutingReadiness((deadline) async {
+    final supportsGeneral =
+        _localGeneralRouting ||
+        (!kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.android &&
+            const String.fromEnvironment(
+              'GOOGLE_MAPS_ANDROID_API_KEY',
+            ).isNotEmpty);
+    if (!supportsGeneral && _routingBuild.isEmpty) return null;
+    final readiness = await requestRoutingReadiness((deadline) async {
       final response = await _functions
           .httpsCallable(
             'submitIssue',
@@ -32,11 +50,29 @@ class FirebaseBackend {
           )
           .call<Map<String, dynamic>>({
             'action': 'routingReadiness',
-            'routingBuild': _routingBuild,
+            if (supportsGeneral) 'routingProtocol': 2,
+            if (_routingBuild.isNotEmpty) 'routingBuild': _routingBuild,
           });
-      return response.data;
+      final data = response.data;
+      // A pre-Phase 11B server used an explicit empty array for disabled routing.
+      if (!data.containsKey('mode') &&
+          data['authorities'] is List &&
+          (data['authorities'] as List).isEmpty &&
+          data.length == 1) {
+        return {'mode': 'disabled', 'authorities': []};
+      }
+      return data;
     });
+    return readiness ?? _routingStatus(RoutingMode.unavailable);
   }
+
+  static RoutingReadiness _routingStatus(RoutingMode mode) => (
+    mode: mode,
+    authorities: [],
+    categories: {},
+    boundaries: {},
+    revision: null,
+  );
 
   static Future<RoutingReadiness?> requestRoutingReadiness(
     Future<Map<Object?, Object?>> Function(Duration deadline) send,
@@ -58,8 +94,19 @@ class FirebaseBackend {
   // Readiness decides which form opens. A later no-match stays in the routing form.
   static RoutingReadiness? decodeRoutingReadiness(Map<Object?, Object?> data) {
     try {
+      final mode = switch (data['mode']) {
+        'pilot' || null => RoutingMode.pilot,
+        'general' => RoutingMode.general,
+        'disabled' => RoutingMode.disabled,
+        'unavailable' => RoutingMode.unavailable,
+        _ => throw const FormatException('Unknown routing mode.'),
+      };
+      if (mode == RoutingMode.disabled || mode == RoutingMode.unavailable) {
+        return _routingStatus(mode);
+      }
+      final rawAuthorities = data['authorities'] as List;
       final authorities = [
-        for (final raw in data['authorities'] as List)
+        for (final raw in rawAuthorities)
           AuthorityOption.fromPublicDirectory(
             raw['id'] as String,
             Map<String, dynamic>.from(raw as Map),
@@ -79,7 +126,39 @@ class FirebaseBackend {
           )) {
         return null;
       }
-      return (authorities: authorities, categories: categories);
+      final boundaries = <String, RoutingBoundary>{};
+      String? revision;
+      if (mode == RoutingMode.general) {
+        revision = data['revision'] as String;
+        if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(revision) ||
+            revision.startsWith('__') && revision.endsWith('__') ||
+            rawAuthorities.length > 19) {
+          return null;
+        }
+        for (final raw in rawAuthorities) {
+          final id = raw['id'] as String;
+          if (boundaries.containsKey(id)) return null;
+          boundaries[id] = RoutingBoundary.parse(raw['boundary'] as String);
+        }
+        if (authorities.any(
+          (authority) =>
+              authority.role != AuthorityRole.primary ||
+              authority.coverage.any(
+                (area) =>
+                    area.stateCodes.length != 1 ||
+                    area.status != AuthorityCoverageStatus.verified,
+              ),
+        )) {
+          return null;
+        }
+      }
+      return (
+        authorities: authorities,
+        categories: categories,
+        mode: mode,
+        boundaries: boundaries,
+        revision: revision,
+      );
     } on FormatException {
       return null;
     } on TypeError {
@@ -216,12 +295,21 @@ class FirebaseBackend {
         .collection(collection)
         .where('isActive', isEqualTo: true)
         .get();
-    return {for (final row in rows.docs) row.id: row.data()[label] as String};
+    return {
+      for (final row in rows.docs)
+        if (collection != 'publicAuthorities' ||
+            row.data()['routingRequired'] != true)
+          row.id: row.data()[label] as String,
+    };
   }
 
-  Future<void> submitReport(String requestId, Issue issue) async {
+  Future<void> submitReport(
+    String requestId,
+    Issue issue, {
+    String? generalRoutingRevision,
+  }) async {
     try {
-      await _submitWithFunctions(requestId, issue);
+      await _submitWithFunctions(requestId, issue, generalRoutingRevision);
     } on FirebaseFunctionsException catch (error) {
       if (error.code != 'not-found') rethrow;
       if (issue.routing != null) {
@@ -269,7 +357,11 @@ class FirebaseBackend {
     }
   }
 
-  Future<void> _submitWithFunctions(String requestId, Issue issue) async {
+  Future<void> _submitWithFunctions(
+    String requestId,
+    Issue issue,
+    String? generalRoutingRevision,
+  ) async {
     await _functions.httpsCallable('submitIssue').call({
       'requestId': requestId,
       'aiAssisted': issue.aiAssisted,
@@ -279,6 +371,8 @@ class FirebaseBackend {
       'authorityId': issue.council,
       'description': issue.description,
       if (issue.routing != null) 'routing': issue.routing,
+      if (generalRoutingRevision != null)
+        'generalRoutingRevision': generalRoutingRevision,
       if (issue.routing != null &&
           _routingBuild.isNotEmpty &&
           !const bool.fromEnvironment('LOCAL_FIREBASE'))

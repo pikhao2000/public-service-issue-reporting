@@ -9,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../models/issue.dart';
 import '../models/authority_option.dart';
+import '../models/routing_boundary.dart';
 import '../services/authority_matcher.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import 'location_picker.dart';
@@ -18,6 +19,7 @@ class ReportIssuePage extends StatefulWidget {
     super.key,
     this.loadOptions,
     this.loadRoutingAuthorities,
+    this.routingBoundaries,
     this.pickLocation,
     this.lookupAddress,
     this.analyzePhoto,
@@ -27,6 +29,7 @@ class ReportIssuePage extends StatefulWidget {
   });
   final Future<List<Map<String, String>>> Function()? loadOptions;
   final Future<List<AuthorityOption>> Function()? loadRoutingAuthorities;
+  final Map<String, RoutingBoundary>? routingBoundaries;
   final Future<LatLng?> Function(LatLng?)? pickLocation;
   final Future<List<Placemark>> Function(double, double)? lookupAddress;
   final Future<Map<String, dynamic>> Function(Uint8List)? analyzePhoto;
@@ -68,8 +71,46 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
     ),
   ];
 
+  List<AuthorityOption> get _authoritiesAtPin {
+    final boundaries = widget.routingBoundaries;
+    if (boundaries == null) return _authorities;
+    final pin = _pin;
+    if (pin == null) return const [];
+    return [
+      for (final authority in _authorities)
+        if (boundaries[authority.id]?.contains(
+              latitude: pin.latitude,
+              longitude: pin.longitude,
+            ) ==
+            true)
+          authority,
+    ];
+  }
+
+  RoutingLocation? _locationFromBoundaries() {
+    if (widget.routingBoundaries == null) return null;
+    final areas = _authoritiesAtPin.expand((authority) => authority.coverage);
+    String? single(Iterable<String?> codes) {
+      final unique = codes.whereType<String>().toSet();
+      return unique.length == 1 ? unique.single : null;
+    }
+
+    final state = single(areas.expand((area) => area.stateCodes));
+    if (state == null) return null;
+    return RoutingLocation(
+      stateCode: state,
+      districtCode: single(areas.map((area) => area.districtCode)),
+      jurisdictionCode: single(areas.map((area) => area.jurisdictionCode)),
+    );
+  }
+
   AuthorityMatch get _authorityMatch =>
-      AuthorityMatcher(_authorities, localityMappings: _pilotMappings).match(
+      AuthorityMatcher(
+        _authoritiesAtPin,
+        localityMappings: widget.routingBoundaries == null
+            ? _pilotMappings
+            : const [],
+      ).match(
         location: _routingLocation,
         categoryId: _category,
         serviceCode: _service,
@@ -190,16 +231,18 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
     if (!mounted || lookup != _addressLookup) return;
     setState(() {
       _lookingUpAddress = false;
-      if (edits != _addressEdits) return;
       if (_routingEnabled) {
         final hint = locationHints.length == 1 ? locationHints.single : null;
-        _routingLocation = RoutingLocation(
-          stateCode: hint?.$1,
-          localityCode: hint?.$2,
-          isAmbiguous: locationHints.length > 1,
-        );
+        _routingLocation =
+            _locationFromBoundaries() ??
+            RoutingLocation(
+              stateCode: hint?.$1,
+              localityCode: hint?.$2,
+              isAmbiguous: locationHints.length > 1,
+            );
         _refreshAuthority();
       }
+      if (edits != _addressEdits) return;
       if (address.isEmpty) {
         _addressFeedback = 'Address unavailable. Enter it manually.';
       } else {
@@ -541,10 +584,20 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
         );
         return;
       }
+      final area = widget.routingBoundaries == null
+          ? null
+          : match.primary
+                .firstWhere((authority) => authority.id == _council)
+                .coverage
+                .first;
       routing = {
-        'stateCode': _routingLocation.stateCode,
-        'districtCode': match.districtCode,
-        'jurisdictionCode': match.jurisdictionCode,
+        'stateCode': area == null
+            ? _routingLocation.stateCode
+            : area.stateCodes.single,
+        'districtCode': area == null ? match.districtCode : area.districtCode,
+        'jurisdictionCode': area == null
+            ? match.jurisdictionCode
+            : area.jurisdictionCode,
         'serviceCode': _service,
         'providerCode': _provider,
         'role': match.primary.any((authority) => authority.id == _council)
@@ -676,7 +729,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
       onChanged: (_) => setState(() {
         _addressEdits++;
         _addressFeedback = null;
-        if (_routingEnabled) {
+        if (_routingEnabled && widget.routingBoundaries == null) {
           _routingLocation = const RoutingLocation();
           _refreshAuthority();
         }
@@ -747,9 +800,12 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
   List<Widget> _routingFields() {
     if (_lookingUpAddress) return [];
     final result = _authorityMatch;
+    final authorities = _authoritiesAtPin;
+    final outsideBoundary =
+        widget.routingBoundaries != null && _pin != null && authorities.isEmpty;
     final state = _routingLocation.stateCode;
     final jurisdictionOptions = <String, String>{
-      for (final authority in _authorities)
+      for (final authority in authorities)
         for (final coverage in authority.coverage)
           if (authority.isActive &&
               authority.hasEligibleEmail &&
@@ -759,7 +815,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
             coverage.jurisdictionCode!: authority.name,
     };
     final districtOptions = <String, String>{
-      for (final authority in _authorities)
+      for (final authority in authorities)
         if (authority.isActive &&
             authority.hasEligibleEmail &&
             _service != null &&
@@ -778,7 +834,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
               ),
     };
     final providers = <String, String>{
-      for (final authority in _authorities)
+      for (final authority in authorities)
         if (authority.isActive &&
             authority.hasEligibleEmail &&
             authority.supports(_category, 'internet') &&
@@ -796,7 +852,10 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
         authority.id: '${authority.name} (escalation)',
     };
     return [
-      if (state == null || _routingLocation.isAmbiguous)
+      if (widget.routingBoundaries != null && _pin == null)
+        const Text('Confirm a map pin to find a responsible authority.')
+      else if (!outsideBoundary &&
+          (state == null || _routingLocation.isAmbiguous))
         _routingSelect(
           'Confirm state',
           {
@@ -812,7 +871,9 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
             _refreshAuthority();
           }),
         )
-      else if (AuthorityMatcher.supportedStates.contains(state))
+      else if (state != null &&
+          !outsideBoundary &&
+          AuthorityMatcher.supportedStates.contains(state))
         TextButton(
           onPressed: _saving
               ? null
@@ -877,25 +938,29 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
       if (result.fallback != RoutingFallback.none)
         Padding(
           padding: const EdgeInsets.only(top: 8),
-          child: Text(switch (result.fallback) {
-            RoutingFallback.outsideSupportedArea =>
-              'Routing is available in Peninsular Malaysia only.',
-            RoutingFallback.confirmLocation =>
-              'Confirm the location or local authority area.',
-            RoutingFallback.confirmService =>
-              'Select a category and service type.',
-            RoutingFallback.confirmProvider =>
-              providers.isEmpty
-                  ? 'No verified email-eligible provider matches this location.'
-                  : 'Confirm your subscribed provider.',
-            RoutingFallback.confirmRoadOwnership =>
-              'Confirm who maintains this road before selecting an authority.',
-            RoutingFallback.confirmCoverage =>
-              'Service coverage could not be verified for this location.',
-            RoutingFallback.escalationOnly =>
-              'Only an escalation recipient matches.',
-            _ => 'No verified email-eligible organization matches.',
-          }),
+          child: Text(
+            outsideBoundary
+                ? 'No verified authority covers this map pin.'
+                : switch (result.fallback) {
+                    RoutingFallback.outsideSupportedArea =>
+                      'Routing is available in Peninsular Malaysia only.',
+                    RoutingFallback.confirmLocation =>
+                      'Confirm the location or local authority area.',
+                    RoutingFallback.confirmService =>
+                      'Select a category and service type.',
+                    RoutingFallback.confirmProvider =>
+                      providers.isEmpty
+                          ? 'No verified email-eligible provider matches this location.'
+                          : 'Confirm your subscribed provider.',
+                    RoutingFallback.confirmRoadOwnership =>
+                      'Confirm who maintains this road before selecting an authority.',
+                    RoutingFallback.confirmCoverage =>
+                      'Service coverage could not be verified for this location.',
+                    RoutingFallback.escalationOnly =>
+                      'Only an escalation recipient matches.',
+                    _ => 'No verified email-eligible organization matches.',
+                  },
+          ),
         ),
     ];
   }

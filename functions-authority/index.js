@@ -588,9 +588,37 @@ async function importAuthority({uid, id, data, directory, routing, complaintEmai
   });
 }
 
+async function disableGeneralRouting(uid, data) {
+  const revision = documentId(data.revision, "routing revision");
+  if (Object.keys(data).some((key) => key !== "operation" && key !== "revision")) {
+    throw new HttpsError("invalid-argument", "Send only the revision to disable.");
+  }
+  const configRef = db.doc("routingConfig/general");
+  const auditRef = db.collection("adminLogs").doc(`general_routing_disable_${revision}`);
+  return db.runTransaction(async (transaction) => {
+    const [profile, config, audit] = await transaction.getAll(db.doc(`users/${uid}`), configRef, auditRef);
+    checkAdminProfile(profile);
+    if (config.get("revision") !== revision) {
+      throw new HttpsError("failed-precondition", "The general routing revision has changed.");
+    }
+    const event = {actionType: "disable_general_routing", targetType: "routingConfig", targetId: "general", revision};
+    if (config.get("enabled") === false && audit.exists &&
+        Object.entries(event).every(([key, value]) => audit.get(key) === value)) {
+      return {revision, auditId: auditRef.id};
+    }
+    if (config.get("enabled") !== true || audit.exists) {
+      throw new HttpsError("failed-precondition", "General routing is disabled or its rollback audit conflicts.");
+    }
+    transaction.update(configRef, {enabled: false});
+    transaction.create(auditRef, {...event, adminId: uid, createdAt: FieldValue.serverTimestamp()});
+    return {revision, auditId: auditRef.id};
+  });
+}
+
 exports.saveAuthority = onCall({minInstances: 0, maxInstances: 1}, async (request) => {
   const uid = requireAdmin(request);
   const data = request.data || {};
+  if (data.operation === "disableGeneralRouting") return disableGeneralRouting(uid, data);
   const smokeStep = smokeOperations.get(data.operation);
   if (smokeStep) return changeControlledSmoke(uid, data, smokeStep);
   if (data.operation === "enrichSepangRouting") return enrichSepang(uid, data);
