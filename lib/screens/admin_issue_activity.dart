@@ -47,7 +47,10 @@ class _AdminIssueActivityState extends State<AdminIssueActivity> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       const SizedBox(height: 16),
-      Text('Email delivery', style: Theme.of(context).textTheme.titleMedium),
+      Text(
+        'Email queue history',
+        style: Theme.of(context).textTheme.titleMedium,
+      ),
       StreamBuilder(
         stream: emails,
         builder: (context, snapshot) {

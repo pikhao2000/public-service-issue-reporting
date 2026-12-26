@@ -13,15 +13,17 @@ const local = createRequire(path.join(process.env.FYP_ROUTING_EMULATOR_WORKSPACE
   "functions-email/package.json"));
 const { initializeApp } = local("firebase-admin/app");
 const { getAuth } = local("firebase-admin/auth");
-const { getFirestore } = local("firebase-admin/firestore");
-const { sendComplaint } = local("./delivery");
+const { GeoPoint, Timestamp, getFirestore } = local("firebase-admin/firestore");
+const { previewComplaint, sendComplaint } = local("./delivery");
 const { sendWithResend } = local("./resend");
 const app = initializeApp({ projectId: project });
 const db = getFirestore(app);
 const authorityId = "email-emulator-council";
 const controlledAuthority = "fyp-controlled-routing-smoke-v1";
 const inbox = "email-smoke@fixture.example.com";
-const normalConfig = { mode: "complaint", from: "complaints@fixture.example.com" };
+const normalConfig = {
+  mode: "complaint", from: "complaints@fixture.example.com", verifiedDomain: "fixture.example.com",
+};
 const providerId = randomUUID();
 
 async function account(role, status = "active") {
@@ -51,8 +53,13 @@ async function fixture({ controlled = false, report = {}, attempt = {}, issueId 
       status: controlled ? "pending" : "verified",
       moderationStatus: controlled ? "pending_review" : "approved",
       ...(controlled && { testOnly: true }),
-      userId: "private-fixture-owner", title: "Private fixture title",
-      description: "Private fixture description", address: "Private fixture address",
+      userId: "private-fixture-owner", title: "Synthetic broken streetlight",
+      categoryName: "Infrastructure", address: "Synthetic fixture address",
+      description: "The light has stopped working. Contact person@fixture.example.com or +60 12-345 6789.\n" +
+        "password=fixture-password https://firebasestorage.googleapis.com/v0/object?token=fixture",
+      location: new GeoPoint(2.92242, 101.65433),
+      createdAt: Timestamp.fromDate(new Date("2026-01-03T10:00:00Z")),
+      routing: { serviceCode: "municipal_streetlight" },
       ...report,
     }),
     queue.create({
@@ -75,7 +82,7 @@ async function main() {
   const inactive = await account("admin", "suspended");
   const authority = db.doc(`authorities/${authorityId}`);
   await authority.set({
-    complaintEmail: inbox, isActive: true,
+    complaintEmail: inbox, isActive: true, authorityName: "Synthetic Municipal Council",
     routing: { emailEligible: true, emailVerificationStatus: "verified",
       verificationSource: "https://fixture.example.com", lastVerified: "2026-01-01" },
   });
@@ -87,18 +94,85 @@ async function main() {
     sent.push({ message, operationId });
     return { status: "accepted", providerMessageId: providerId };
   };
-  const call = (data, auth = admin.auth, config = normalConfig, provider = send, now) =>
-    sendComplaint({ data, auth }, { db, config, send: provider, now });
+  const preview = (data, auth = admin.auth, config = normalConfig, now) =>
+    previewComplaint({ data: { issueId: data.issueId }, auth }, { db, config, now });
+  const call = async (data, auth = admin.auth, config = normalConfig, provider = send, now) => {
+    if (data.mode === "complaint" && !Object.hasOwn(data, "approvalToken")) {
+      const canPreview = auth?.uid === admin.uid;
+      const token = canPreview ? (await preview(data, auth, config, now)).approvalToken : null;
+      data = { ...data, approvalToken: token || "0".repeat(64) };
+    }
+    return sendComplaint({ data, auth }, { db, config, send: provider, now });
+  };
   const allowed = await fixture();
+  const before = await preview(allowed.data);
+  assert.equal(before.status, "awaiting_approval");
+  assert.equal(before.recipient, inbox);
+  assert.match(before.approvalToken, /^[0-9a-f]{64}$/);
+  assert.equal((await allowed.delivery.get()).exists, false);
+  for (const text of [allowed.issue.id, "Synthetic Municipal Council", "Infrastructure",
+    "Synthetic broken streetlight", "municipal streetlight", "2026-01-03", "Synthetic fixture address",
+    "2.92242,101.65433", "https://www.google.com/maps/search/", "The light has stopped working.",
+    "[email removed]", "[number removed]", "[credential removed]"]) {
+    assert.ok(before.message.text.includes(text), text);
+  }
+  assert.doesNotMatch(before.message.text, /private-fixture-owner|fixture-password|person@|firebasestorage/);
+  await assert.rejects(preview(allowed.data, null), { code: "unauthenticated" });
+  for (const user of [citizen, inactive]) {
+    await assert.rejects(preview(allowed.data, user.auth), { code: "permission-denied" });
+  }
+  for (const config of [{ mode: "disabled" }, { ...normalConfig, verifiedDomain: null },
+    { ...normalConfig, verifiedDomain: "resend.dev", from: "onboarding@resend.dev" }]) {
+    const blocked = await preview(allowed.data, admin.auth, config);
+    assert.equal(blocked.approvalToken, null);
+    assert.match(blocked.reason, /verified sending domain/);
+    await assert.rejects(call(allowed.data, admin.auth, config), { code: "failed-precondition" });
+  }
+  const withdrawn = await fixture({ report: { moderationStatus: "removed" } });
+  assert.match((await preview(withdrawn.data)).reason, /Only verified/);
+  const withoutOptional = await fixture({ report: { location: null, createdAt: null, routing: null } });
+  const sparse = await preview(withoutOptional.data);
+  assert.doesNotMatch(sparse.message.text, /Google Maps|Coordinates:|Submitted:|Service:/);
+  for (const missing of [{ authorityId: "missing-authority" }, { testOnly: true }, { status: "pending" }]) {
+    assert.equal((await preview((await fixture({ report: missing })).data)).message, undefined);
+  }
+  await authority.update({ isActive: false });
+  assert.match((await preview(allowed.data)).reason, /inactive/);
+  await authority.update({ isActive: true, complaintEmail: "" });
+  assert.match((await preview(allowed.data)).reason, /no verified official/);
+  await authority.update({ complaintEmail: "new@fixture.example.com" });
+  assert.match((await preview(allowed.data)).reason, /recipient changed/);
+  await allowed.queue.update({ recipientEmail: "new@fixture.example.com" });
+  await assert.rejects(call({ ...allowed.data, approvalToken: before.approvalToken }), { code: "failed-precondition" });
+  await authority.update({ complaintEmail: inbox });
+  await allowed.queue.update({ recipientEmail: inbox });
+  await allowed.issue.update({ description: "Changed after the original preview." });
+  await assert.rejects(call({ ...allowed.data, approvalToken: before.approvalToken }), { code: "failed-precondition" });
+  await allowed.issue.update({ description: "The light has stopped working." });
+  const approvedMessage = (await preview(allowed.data)).message;
   const functionsHost = process.env.FYP_AUTHORITY_TEST_FUNCTIONS_HOST;
   if (functionsHost) {
     assert.match(functionsHost, /^127\.0\.0\.1:\d+$/);
     const endpoint = `http://${functionsHost}/${project}/us-central1/sendComplaintEmail`;
+    const previewEndpoint = `http://${functionsHost}/${project}/us-central1/previewComplaintEmail`;
+    for (const [actor, status] of [[null, 401], [citizen, 403], [inactive, 403], [admin, 200]]) {
+      const response = await fetch(previewEndpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(actor && { Authorization: `Bearer ${actor.token}` }) },
+        body: JSON.stringify({ data: { issueId: allowed.issue.id } }),
+      });
+      assert.equal(response.status, status);
+      if (actor === admin) {
+        const { result } = await response.json();
+        assert.equal(result.approvalToken, null);
+        assert.equal(result.recipient, inbox);
+      }
+    }
     for (const [actor, status] of [[null, 401], [citizen, 403], [admin, 400]]) {
       const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(actor && { Authorization: `Bearer ${actor.token}` }) },
-        body: JSON.stringify({ data: allowed.data }),
+        body: JSON.stringify({ data: { ...allowed.data, approvalToken: before.approvalToken } }),
       });
       assert.equal(response.status, status);
     }
@@ -151,9 +225,13 @@ async function main() {
   assert.equal(sent[0].operationId, allowed.delivery.id);
   assert.deepEqual(sent[0].message.to, [inbox]);
   assert.deepEqual(Object.keys(sent[0].message).sort(), ["from", "subject", "text", "to"]);
-  assert.doesNotMatch(sent[0].message.text, /private/i);
+  assert.deepEqual(sent[0].message, approvedMessage);
   assert.equal((await allowed.delivery.get()).get("approvedBy"), admin.uid);
   assert.equal((await allowed.queue.get()).get("deliveryStatus"), "queued");
+  const sentPreview = await preview(allowed.data);
+  assert.equal(sentPreview.status, "accepted");
+  assert.ok(sentPreview.attemptedAt);
+  assert.equal(sentPreview.approvalToken, null);
 
   const deliveryUrl = `http://${firestoreHost}/v1/projects/${project}/databases/(default)/documents/${allowed.delivery.path}`;
   for (const actor of [admin, citizen]) {
@@ -166,12 +244,14 @@ async function main() {
   const failedProvider = async () => ({ status: "failed", reason: "provider_rejected" });
   assert.deepEqual(await call(failed.data, admin.auth, normalConfig, failedProvider), { status: "failed" });
   assert.deepEqual(await call(failed.data), { status: "failed" });
+  assert.equal((await preview(failed.data)).status, "failed");
   const timedOut = await fixture();
   assert.deepEqual(await call(timedOut.data, admin.auth, normalConfig, async () => {
     throw new Error("private provider response");
   }), { status: "uncertain" });
   assert.deepEqual(await call(timedOut.data, admin.auth, normalConfig, send, () => Date.now() + 90_000_000),
     { status: "uncertain" });
+  assert.equal((await preview(timedOut.data)).status, "uncertain");
   assert.equal(JSON.stringify((await timedOut.delivery.get()).data()).includes("private provider response"), false);
 
   const abandoned = await fixture();
@@ -181,6 +261,7 @@ async function main() {
   assert.equal(sent.length, 1);
 
   const controlled = await fixture({ controlled: true });
+  assert.equal((await preview(controlled.data)).status, "held");
   const heldBefore = (await controlled.queue.get()).data();
   const testConfig = {
     mode: "controlled_test", from: "onboarding@resend.dev", testIssueId: controlled.issue.id,

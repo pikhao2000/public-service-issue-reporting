@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../services/firebase_backend.dart';
+import 'admin_authority_forwarding.dart';
 import 'admin_issue_activity.dart';
 import 'issue_details_page.dart';
 import 'location_picker.dart';
@@ -196,6 +197,11 @@ class _AdminIssuePageState extends State<AdminIssuePage> {
               if (options.isEmpty)
                 const Text('This report has reached its final status.'),
               if (widget.live) ...[
+                const SizedBox(height: 18),
+                AdminAuthorityForwarding(
+                  issueId: issue.id,
+                  authority: issue.authority,
+                ),
                 const SizedBox(height: 18),
                 Text(
                   'Attached Evidence',
