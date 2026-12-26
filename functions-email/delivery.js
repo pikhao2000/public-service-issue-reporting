@@ -1,6 +1,7 @@
 const { FieldValue, Timestamp } = require("firebase-admin/firestore");
 const { HttpsError } = require("firebase-functions/v2/https");
 const { digest, mailbox, prepareComplaint, reservedMailbox, testAuthority } = require("./forwarding");
+const { deliveryHistory } = require("./delivery_history");
 
 const retestIssueId = "fa9e2c66-fbe5-4829-81a6-23ee8f2e7429";
 const issuePattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -55,17 +56,14 @@ async function previewComplaint(request, { db, config, now = Date.now }) {
     checkAdmin(await tx.get(db.doc(`users/${uid}`)));
     const report = await tx.get(issue);
     if (!report.exists) throw new HttpsError("not-found", "Complaint not found.");
-    const record = await tx.get(issue.collection("emailDeliveries").doc(`fyp-complaint-v1-${issue.id}`));
     const preview = await prepareComplaint(tx, report, db, config);
-    if (!record.exists) return preview;
-    const { status, approvedAt, expiresAt, reason } = record.data();
-    const current = status === "sending" && expiresAt.toMillis() <= now() ? "uncertain" : status;
-    const failure = current !== "failed" ? null : reason === "provider_disabled"
-      ? "The email provider is unavailable for this configuration."
-      : "The email provider rejected the attempt. Review the delivery audit before taking further action.";
+    const history = await deliveryHistory(tx, issue, preview, now());
+    const complaint = history.find((attempt) => attempt.mode === "complaint");
+    if (!complaint) return { ...preview, history };
     return {
-      ...preview, status: current, attemptedAt: approvedAt?.toDate().toISOString() ?? null,
-      approvalToken: null, reason: failure, message: null,
+      ...preview, history, status: complaint.status,
+      attemptedAt: complaint.attemptedAt ?? complaint.approvedAt,
+      approvalToken: null, reason: complaint.reason, message: null,
     };
   }, { readOnly: true });
 }
@@ -117,7 +115,7 @@ async function sendComplaint(request, { db, config, send, now = Date.now }) {
       }
       return { result: resultFor(existing) };
     }
-    const reserve = (recipient) => tx.create(delivery, {
+    const reserve = (recipient, details = {}) => tx.create(delivery, {
       mode: data.mode,
       authorityId: data.authorityId,
       queueAttemptId: "attempt-1",
@@ -126,6 +124,7 @@ async function sendComplaint(request, { db, config, send, now = Date.now }) {
       approvedAt: FieldValue.serverTimestamp(),
       expiresAt: Timestamp.fromMillis(now() + sendingWindowMs),
       status: "sending",
+      ...details,
     });
     if (production) {
       const report = await tx.get(issue);
@@ -137,7 +136,10 @@ async function sendComplaint(request, { db, config, send, now = Date.now }) {
       if (preview.authorityId !== data.authorityId || preview.approvalToken !== data.approvalToken) {
         throw new HttpsError("failed-precondition", "Email details changed. Open a fresh preview before forwarding.");
       }
-      reserve(preview.recipient);
+      reserve(preview.recipient, {
+        authorityName: preview.authorityName,
+        senderDigest: digest(preview.message.from),
+      });
       return { message: preview.message };
     }
 
@@ -177,6 +179,7 @@ async function sendComplaint(request, { db, config, send, now = Date.now }) {
   });
   if (reservation.result) return reservation.result;
 
+  const attemptedAt = Timestamp.now();
   let outcome;
   try {
     outcome = await send(reservation.message, operationId);
@@ -188,7 +191,7 @@ async function sendComplaint(request, { db, config, send, now = Date.now }) {
   return db.runTransaction(async (tx) => {
     const saved = await tx.get(delivery);
     if (saved.get("status") !== "sending") return resultFor(saved);
-    tx.update(delivery, { ...outcome, finishedAt: FieldValue.serverTimestamp() });
+    tx.update(delivery, { ...outcome, attemptedAt, finishedAt: FieldValue.serverTimestamp() });
     const { status, providerMessageId } = outcome;
     return providerMessageId ? { status, providerMessageId } : { status };
   });

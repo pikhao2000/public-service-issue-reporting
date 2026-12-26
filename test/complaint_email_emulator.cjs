@@ -232,6 +232,12 @@ async function main() {
   assert.equal(sentPreview.status, "accepted");
   assert.ok(sentPreview.attemptedAt);
   assert.equal(sentPreview.approvalToken, null);
+  assert.equal(sentPreview.history.length, 1);
+  assert.ok(sentPreview.history[0].approvedAt);
+  assert.ok(sentPreview.history[0].acceptedAt);
+  assert.equal(sentPreview.history[0].deliveredAt, null);
+  assert.equal(sentPreview.history[0].recipient, inbox);
+  assert.equal(sentPreview.history[0].providerMessageId, providerId);
 
   const deliveryUrl = `http://${firestoreHost}/v1/projects/${project}/databases/(default)/documents/${allowed.delivery.path}`;
   for (const actor of [admin, citizen]) {
@@ -239,6 +245,23 @@ async function main() {
     assert.equal((await fetch(deliveryUrl, { headers })).status, 403);
     assert.equal((await fetch(deliveryUrl, { method: "DELETE", headers })).status, 403);
   }
+  const eventAt = Timestamp.now();
+  const verifiedEvent = allowed.delivery.collection("providerEvents").doc("synthetic-event");
+  await db.runTransaction(async (tx) => {
+    tx.update(allowed.delivery, { status: "delivered", providerEventAt: eventAt });
+    tx.create(verifiedEvent, { status: "delivered", occurredAt: eventAt });
+  });
+  const delivered = await preview(allowed.data);
+  assert.equal(delivered.status, "delivered");
+  assert.equal(delivered.history[0].deliveredAt, eventAt.toDate().toISOString());
+  assert.deepEqual(delivered.history[0].events, [{
+    status: "delivered", occurredAt: eventAt.toDate().toISOString(),
+  }]);
+  assert.equal((await fetch(`${deliveryUrl}/providerEvents/${verifiedEvent.id}`, {
+    headers: { Authorization: `Bearer ${citizen.token}` },
+  })).status, 403);
+  assert.deepEqual(await call(allowed.data), { status: "delivered", providerMessageId: providerId });
+  assert.equal(sent.length, 1);
 
   const failed = await fixture();
   const failedProvider = async () => ({ status: "failed", reason: "provider_rejected" });
@@ -358,6 +381,10 @@ async function main() {
   assert.deepEqual((await retest.delivery.get()).data(), prior);
   assert.deepEqual((await retest.issue.get()).data(), issueBeforeRetest);
   assert.deepEqual((await retest.queue.get()).data(), heldBeforeRetest);
+  const protectedHistory = await preview(retestData);
+  assert.equal(protectedHistory.status, "held");
+  assert.equal(protectedHistory.history.find((item) => item.mode === "controlled_retest").recipient, null);
+  assert.equal(protectedHistory.history.find((item) => item.mode === "controlled_test").status, "failed");
 
   // No real requests: each adapter call receives a fake fetch implementation.
   const priorEmulatorFlag = process.env.FUNCTIONS_EMULATOR;
@@ -378,6 +405,13 @@ async function main() {
     }
     assert.equal((await check(async () => { throw new DOMException("mock timeout", "TimeoutError"); })).status,
       "uncertain");
+    const refusal = (status, name) => check(async () => Response.json({ name }, { status }));
+    assert.deepEqual(await refusal(401, "restricted_api_key"),
+      { status: "failed", reason: "provider_authentication" });
+    assert.deepEqual(await refusal(429, "rate_limit_exceeded"),
+      { status: "failed", reason: "provider_rate_limited" });
+    assert.deepEqual(await refusal(422, "validation_error"),
+      { status: "failed", reason: "provider_rejected" });
     process.env.FUNCTIONS_EMULATOR = "true";
     assert.deepEqual(await check(() => assert.fail("Emulator contacted the provider")),
       { status: "failed", reason: "provider_disabled" });

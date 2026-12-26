@@ -6,6 +6,14 @@ const rejectedErrors = new Map([
   [429, ["daily_quota_exceeded", "monthly_quota_exceeded", "rate_limit_exceeded"]],
 ]);
 
+function rejectionReason(status, code) {
+  if (status === 401 || ["restricted_api_key", "invalid_permission", "suspended_api_key"].includes(code)) {
+    return "provider_authentication";
+  }
+  if (status === 429) return "provider_rate_limited";
+  return "provider_rejected";
+}
+
 async function sendWithResend(apiKey, message, operationId, fetchImpl = fetch) {
   if (!apiKey || process.env.FUNCTIONS_EMULATOR === "true") {
     return { status: "failed", reason: "provider_disabled" };
@@ -30,7 +38,10 @@ async function sendWithResend(apiKey, message, operationId, fetchImpl = fetch) {
       return { status: "accepted", providerMessageId: result.id };
     }
     if (rejectedErrors.get(response.status)?.includes(result.name)) {
-      return { status: "failed", reason: "provider_rejected" };
+      // Keep controlled test rejection semantics compatible with the reviewed retest gate.
+      const reason = operationId.startsWith("fyp-complaint-")
+        ? rejectionReason(response.status, result.name) : "provider_rejected";
+      return { status: "failed", reason };
     }
     return { status: "uncertain", reason: "unconfirmed_provider_response" };
   } catch {

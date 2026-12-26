@@ -154,27 +154,88 @@ class _AdminAuthorityForwardingState extends State<AdminAuthorityForwarding> {
     }
   }
 
+  String _statusLabel(Object? status) => switch (status) {
+    'awaiting_approval' => 'Awaiting Admin approval',
+    'sending' => 'Sending',
+    'accepted' => 'Accepted by email provider',
+    'delivered' => 'Delivered to recipient mail server',
+    'delayed' => 'Delivery delayed',
+    'bounced' => 'Bounced',
+    'failed' => 'Failed',
+    'uncertain' => 'Delivery uncertain',
+    'held' => 'Held',
+    'not_forwarded' => 'Not forwarded',
+    _ => _busy ? 'Loading forwarding status…' : 'Status unavailable',
+  };
+
+  String? _timeLabel(BuildContext context, Object? value) {
+    if (value is! String) return null;
+    final time = DateTime.tryParse(value)?.toLocal();
+    if (time == null) return null;
+    final date = MaterialLocalizations.of(context);
+    return '${date.formatMediumDate(time)} '
+        '${date.formatTimeOfDay(TimeOfDay.fromDateTime(time))}';
+  }
+
+  Widget _attempt(BuildContext context, Map attempt) {
+    final approval = _timeLabel(context, attempt['approvedAt']);
+    final started = _timeLabel(context, attempt['attemptedAt']);
+    final accepted = _timeLabel(context, attempt['acceptedAt']);
+    final delivered = _timeLabel(context, attempt['deliveredAt']);
+    final outcome = _timeLabel(context, attempt['outcomeAt']);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            '${attempt['label']} · ${_statusLabel(attempt['status'])}',
+            style: Theme.of(context).textTheme.titleSmall,
+          ),
+          if (attempt['authority'] != null) Text('${attempt['authority']}'),
+          Text(
+            attempt['recipient'] == null
+                ? 'Historical recipient unavailable'
+                : 'Recipient · ${attempt['recipient']}',
+          ),
+          if (approval != null) Text('Approved · $approval'),
+          if (started != null) Text('Attempted · $started'),
+          if (accepted != null) Text('Provider accepted · $accepted'),
+          if (delivered != null) Text('Delivered to mail server · $delivered'),
+          if (outcome != null &&
+              delivered == null &&
+              attempt['status'] != 'accepted')
+            Text('Outcome recorded · $outcome'),
+          if (attempt['reason'] != null) Text('${attempt['reason']}'),
+          if (attempt['providerMessageId'] != null)
+            SelectableText('Provider ID · ${attempt['providerMessageId']}'),
+          for (final event
+              in (attempt['events'] as List? ?? const []).whereType<Map>())
+            if (event['occurredAt'] != attempt['deliveredAt'] &&
+                event['occurredAt'] != attempt['outcomeAt'])
+              if (_timeLabel(context, event['occurredAt']) case final time?)
+                Text('${_statusLabel(event['status'])} · $time'),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final details = _details;
     final status = details?['status'];
     final token = details?['approvalToken'];
-    final attemptedAt = DateTime.tryParse(
-      '${details?['attemptedAt']}',
-    )?.toLocal();
-    final dateFormat = MaterialLocalizations.of(context);
-    final statusText = switch (status) {
-      'awaiting_approval' => 'Awaiting Admin approval',
-      'sending' => 'Sending',
-      'accepted' => 'Accepted by email provider',
-      'failed' => 'Failed',
-      'uncertain' => 'Delivery uncertain',
-      'held' => 'Held',
-      'not_forwarded' => 'Not forwarded',
-      _ => _busy ? 'Loading forwarding status…' : 'Status unavailable',
-    };
+    final attemptedAt = _timeLabel(context, details?['attemptedAt']);
+    final history = (details?['history'] as List? ?? const []).whereType<Map>();
+    final statusText = _statusLabel(status);
     final statusNote = switch (status) {
       'accepted' => 'Inbox delivery has not been confirmed.',
+      'delivered' =>
+        'Resend confirmed delivery to the receiving mail server. Complaint status is tracked separately.',
+      'delayed' => 'The receiving mail server temporarily deferred the email.',
+      'bounced' =>
+        details?['reason'] as String? ??
+            'The receiving mail server rejected the email.',
       'failed' =>
         details?['reason'] as String? ??
             'This attempt failed. Review the delivery audit before taking further action.',
@@ -216,13 +277,19 @@ class _AdminAuthorityForwardingState extends State<AdminAuthorityForwarding> {
             ),
             const SizedBox(height: 8),
             Text(statusText, style: Theme.of(context).textTheme.titleSmall),
-            if (attemptedAt != null)
-              Text(
-                'Attempt · ${dateFormat.formatMediumDate(attemptedAt)} '
-                '${dateFormat.formatTimeOfDay(TimeOfDay.fromDateTime(attemptedAt))}',
-              ),
+            if (attemptedAt != null) Text('Attempt · $attemptedAt'),
             if (statusNote != null) Text(statusNote),
             if (_error != null) Text(_error!),
+            if (history.isNotEmpty)
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: EdgeInsets.zero,
+                expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                title: const Text('Delivery history'),
+                children: [
+                  for (final attempt in history) _attempt(context, attempt),
+                ],
+              ),
             if (_busy)
               const Padding(
                 padding: EdgeInsets.only(top: 8),
