@@ -253,7 +253,7 @@ async function main() {
     citizenUid: citizen.uid, build: restrictedBuild,
     directoryDigest: createHash("sha256").update(canonical(inputs)).digest("hex"),
   };
-  const open = {operation: "openRestrictedAssistedRouting", revision: restrictedRevision, minutes: 1};
+  const open = {operation: "openRestrictedAssistedRouting", revision: restrictedRevision, minutes: 15};
   const close = {operation: "disableAssistedRouting", revision: restrictedRevision};
   const manage = (data, expected = 200, user = admin) => call("saveAuthority", user, data, expected);
   const restricted = (user, routingBuild = restrictedBuild) =>
@@ -301,6 +301,7 @@ async function main() {
   assert.equal((await blockedReport.collection("emailLogs").get()).size, 0);
   assert.equal((await blockedReport.collection("attachments").get()).size, 0);
   const openAudit = db.doc(`adminLogs/${firstOpen.auditId}`);
+  const originalOpening = (await openAudit.get()).data();
   const timestamps = local("firebase-admin/firestore").Timestamp;
   const past = timestamps.fromMillis(Date.now() - 1000);
   await assistedConfig.update({expiresAt: past});
@@ -309,6 +310,8 @@ async function main() {
   await assistedConfig.update({access:"ordinary"});
   assert.equal((await restricted(citizen)).mode, "disabled");
   await call("submitIssue", citizen, restrictedRequest, 400);
+  await assistedConfig.update({access:"restricted",expiresAt:originalOpening.expiresAt});
+  await openAudit.set(originalOpening);
   const [firstClose, repeatedClose] = await Promise.all([manage(close), manage(close)]);
   assert.deepEqual(firstClose, repeatedClose);
   assert.equal((await assistedConfig.get()).get("enabled"), false);
@@ -317,13 +320,32 @@ async function main() {
   assert.equal((await openAudit.get()).exists, true);
   console.log("Restricted assisted lifecycle passed: audited preparation, account/build isolation, expiry, no submission writes, tamper denial and rollback.");
 
-  await assistedConfig.set({ enabled: true, access: "ordinary", revision: assistedRevision, authorityFingerprints: approvals });
-  await db.doc(`adminLogs/assisted_routing_activate_${assistedRevision}`).set({
-    actionType: "activate_assisted_routing", targetType: "routingConfig", targetId: "assisted",
-    revision: assistedRevision, authorityFingerprints: approvals,
-  });
-  const readAssisted = (user, status) => readiness(user, {assistedProtocol: 1}, status);
+  const activate = {operation: "activateAssistedRouting", revision: assistedRevision,
+    previousRevision: restrictedRevision, directoryDigest: prepare.directoryDigest, supportedBuilds: [restrictedBuild]};
+  await manage(activate, 401, null);
+  await manage(activate, 403, second);
+  await manage(activate, 403, inactiveAdmin);
+  await manage({...activate, supportedBuilds: []}, 400);
+  await manage({...activate, supportedBuilds: [restrictedBuild, "other-build"]}, 400);
+  await manage({...activate, supportedBuilds: ["other-build"]}, 400);
+  await manage({...activate, previousRevision: "stale-revision"}, 400);
+  await manage({...activate, directoryDigest: "b".repeat(64)}, 400);
+  await db.doc("publicAuthorities/mbpp").update({authorityName:"Changed"});
+  await manage(activate, 400);
+  await db.doc("publicAuthorities/mbpp").set(projections[1][1]);
+  const [activated, repeatedActivation] = await Promise.all([manage(activate), manage(activate)]);
+  assert.deepEqual(activated, repeatedActivation);
+  const ordinaryAudit = db.doc(`adminLogs/${activated.auditId}`);
+  assert.equal((await ordinaryAudit.get()).get("actionType"), "activate_assisted_routing");
+  assert.deepEqual((await ordinaryAudit.get()).get("authorityFingerprints"), approvals);
+  assert.deepEqual((await ordinaryAudit.get()).get("supportedBuilds"), [restrictedBuild]);
+  assert.equal((await assistedConfig.get()).get("citizenUid"), undefined);
+  await manage({...activate, supportedBuilds: ["other-build"]}, 400);
+  const readAssisted = (user, status) => readiness(user, {assistedProtocol: 1, routingBuild: restrictedBuild}, status);
   assert.equal((await readiness(citizen)).mode, "disabled");
+  for (const routingBuild of [undefined, "other-build", "", 7]) {
+    assert.equal((await readiness(second, {assistedProtocol: 1, routingBuild})).mode, "disabled");
+  }
   await readAssisted(null, 401);
   await readAssisted(inactive, 403);
   await readAssisted(admin, 403);
@@ -346,11 +368,23 @@ async function main() {
   const issueFor = ([id, stateCode, jurisdictionCode, serviceCode, providerCode]) => ({
     ...draft, title: "Synthetic assisted report", requestId: randomUUID(),
     authorityId: id, generalRoutingRevision: undefined, assistedRoutingRevision: assistedRevision,
-    confirmedResponsibility: true,
+    confirmedResponsibility: true, routingBuild: restrictedBuild,
     routing: {stateCode, districtCode: null, jurisdictionCode, serviceCode, providerCode, role: "primary"},
   });
   const assistedSubmit = (report, expected = 200, user = citizen) => call("submitIssue", user, report, expected);
   const sepang = issueFor(cases[0]);
+  for (const routingBuild of [undefined, "", "other-build", 7]) {
+    await assistedSubmit({...sepang, routingBuild}, 400, second);
+  }
+  await assistedSubmit(sepang, 401, null);
+  await assistedSubmit(sepang, 403, inactive);
+  await assistedSubmit(sepang, 403, admin);
+  for (const record of [assistedConfig, ordinaryAudit]) {
+    await record.update({supportedBuilds:["other-build"]});
+    assert.equal((await readAssisted(second)).mode, "disabled");
+    await assistedSubmit(sepang, 400);
+    await record.update({supportedBuilds:[restrictedBuild]});
+  }
   await assistedSubmit({...sepang, confirmedResponsibility: false}, 400);
   await assistedSubmit({...sepang, assistedRoutingRevision: undefined}, 400);
   await assistedSubmit({...sepang, recipientEmail: "untrusted@fixture.example.org"}, 400);
@@ -375,6 +409,7 @@ async function main() {
     const savedRef = db.doc(`issues/${result.issueId}`);
     const savedIssue = await savedRef.get();
     assert.equal(savedIssue.get("routingMethod"), "assisted");
+    assert.equal(savedIssue.get("assistedRoutingBuild"), restrictedBuild);
     assert.equal(savedIssue.get("confirmedResponsibility"), true);
     assert.equal(savedIssue.get("status"), "pending");
     assert.equal(savedIssue.get("moderationStatus"), "pending_review");
@@ -382,6 +417,7 @@ async function main() {
     assert.equal((await fetch(`${root}/issues/${result.issueId}`, {headers: admin.headers})).status, 200);
     assert.equal((await fetch(`${root}/issues/${result.issueId}`, {headers: second.headers})).status, 403);
     assert.deepEqual(await assistedSubmit(input), result);
+    await assistedSubmit({...input, routingBuild: "other-build"}, 409);
     const held = await savedRef.collection("emailLogs").get();
     assert.equal(held.size, 1);
     assert.equal(held.docs[0].get("recipientEmail"), records[index][1].complaintEmail);
@@ -398,6 +434,7 @@ async function main() {
   assert.equal((await db.doc(`adminLogs/${first.auditId}`).get()).get("actionType"), "disable_assisted_routing");
   assert.equal((await db.collection("adminLogs").where("targetId", "==", "assisted").get()).size, 5);
   assert.equal((await assistedConfig.get()).get("enabled"), false);
+  await manage(activate, 400);
   assert.equal((await readAssisted(citizen)).mode, "disabled");
   await assistedSubmit(issueFor(cases[0]), 400);
   await assistedSubmit(sepang);

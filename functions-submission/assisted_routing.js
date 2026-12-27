@@ -70,4 +70,15 @@ function restrictedAssistedMatches(config, audit, uid, build) {
     expiry > Date.now() && expiry - opened <= 20 * 60 * 1000;
 }
 
-module.exports = {assistedApprovals, assistedDirectoryEntry, matchesAssistedAudit, restrictedAssistedMatches};
+function ordinaryAssistedMatches(config, audit, build) {
+  const approved = config.supportedBuilds;
+  const audited = audit.get("supportedBuilds");
+  return config.access === "ordinary" && typeof build === "string" &&
+    /^[A-Za-z0-9_-]{1,128}$/.test(build) && !/^__.*__$/.test(build) &&
+    Array.isArray(approved) && approved.length === 1 && approved[0] === build &&
+    Array.isArray(audited) && audited.length === 1 && audited[0] === build &&
+    assistedApprovals(config)?.size === scope.size &&
+    matchesAssistedAudit(config, audit, "activate_assisted_routing");
+}
+
+module.exports = {assistedApprovals, assistedDirectoryEntry, ordinaryAssistedMatches, restrictedAssistedMatches};

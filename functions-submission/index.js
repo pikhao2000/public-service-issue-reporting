@@ -3,7 +3,7 @@ const { initializeApp } = require("firebase-admin/app");
 const { FieldValue, GeoPoint, getFirestore } = require("firebase-admin/firestore");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const { authorityFingerprint, containsPin, readApprovals, matchesApprovedScope } = require("./general_routing");
-const { assistedApprovals, assistedDirectoryEntry, matchesAssistedAudit,
+const { assistedApprovals, assistedDirectoryEntry, ordinaryAssistedMatches,
   restrictedAssistedMatches } = require("./assisted_routing");
 const app = initializeApp();
 const db = getFirestore();
@@ -192,7 +192,7 @@ async function readRoutingReadiness(uid, request, build, supportsGeneral, suppor
       const allowed = assisted.access === "restricted" && assisted.citizenUid === uid && assisted.build === build
         ? restrictedAssistedMatches(assisted, await transaction.get(assistedAudit("open", assisted.revision)), uid, build)
         : assisted.access === "ordinary" &&
-          matchesAssistedAudit(assisted, await transaction.get(assistedAudit("activate", assisted.revision)), "activate_assisted_routing");
+          ordinaryAssistedMatches(assisted, await transaction.get(assistedAudit("activate", assisted.revision)), build);
       if (!allowed) return {mode: "disabled", authorities: []};
     }
 
@@ -365,6 +365,8 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
       }
       if ((existing.get("generalRoutingRevision") ?? null) !== generalRevision ||
           (existing.get("assistedRoutingRevision") ?? null) !== assistedRevision ||
+          (assistedRevision && (typeof data.routingBuild !== "string" ||
+            existing.get("assistedRoutingBuild") !== data.routingBuild)) ||
           ((generalRevision || assistedRevision) && (!location || !location.isEqual(existing.get("location"))))) {
         throw new HttpsError("already-exists", "Retry the same routing revision and location.");
       }
@@ -380,8 +382,8 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
     if (assistedRevision) {
       assistedConfig = (await transaction.get(assistedRef)).data();
       if (assistedConfig?.access !== "ordinary" || assistedConfig.revision !== assistedRevision ||
-          !matchesAssistedAudit(assistedConfig, await transaction.get(assistedAudit("activate", assistedRevision)),
-            "activate_assisted_routing")) {
+          !ordinaryAssistedMatches(assistedConfig, await transaction.get(assistedAudit("activate", assistedRevision)),
+            data.routingBuild)) {
         throw new HttpsError("failed-precondition", "Assisted submissions are unavailable. Your draft is still open.");
       }
     }
@@ -455,7 +457,8 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
       ...(routing ? { routing } : {}),
       ...(generalRevision ? { generalRoutingRevision: generalRevision } : {}),
       ...(assistedRevision ? {
-        routingMethod: "assisted", assistedRoutingRevision: assistedRevision, confirmedResponsibility: true,
+        routingMethod: "assisted", assistedRoutingRevision: assistedRevision,
+        assistedRoutingBuild: data.routingBuild, confirmedResponsibility: true,
       } : {}),
       status: "pending",
       moderationStatus: "pending_review",

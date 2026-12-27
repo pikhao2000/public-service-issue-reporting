@@ -607,26 +607,34 @@ function assistedFingerprint({authorityName, isActive, complaintEmail, routing})
 }
 
 async function assistedSnapshot(transaction, scope) {
-  const [profile, pilot, general, smoke, infrastructure, sanitation, ...records] = await transaction.getAll(
-    db.doc(`users/${scope.citizenUid}`), pilotConfigRef, db.doc("routingConfig/general"), smokeConfigRef,
-    db.doc("categories/infrastructure"), db.doc("categories/sanitation"),
-    ...assistedIds.flatMap((id) => [db.doc(`authorities/${id}`), db.doc(`publicAuthorities/${id}`)]));
-  if (profile.get("role") !== "citizen" || profile.get("accountStatus") !== "active" ||
-      [pilot, general, smoke].some((config) => config.get("enabled") === true) ||
-      [infrastructure, sanitation].some((category) => category.get("isActive") !== true) ||
-      records.some((record) => !record.exists) ||
-      directoryDigest(records.map((record) => ({
-        path: record.ref.path,
-        fields: Object.fromEntries(assistedSnapshotFields.map((key) => [key, record.get(key) ?? null])),
-      }))) !== scope.directoryDigest) {
-    throw new HttpsError("failed-precondition", "Assisted routing prerequisites or the reviewed directory snapshot changed.");
+  const profile = await transaction.get(db.doc(`users/${scope.citizenUid}`));
+  if (profile.get("role") !== "citizen" || profile.get("accountStatus") !== "active") {
+    throw new HttpsError("failed-precondition", "An active Citizen profile is required.");
   }
+  const directory = await assistedDirectorySnapshot(transaction, scope.directoryDigest);
   const citizen = await getAuth().getUser(scope.citizenUid).catch((error) => {
     if (error.code === "auth/user-not-found") return null;
     throw error;
   });
   if (!citizen || citizen.disabled || citizen.customClaims?.admin === true) {
     throw new HttpsError("failed-precondition", "An enabled Citizen account is required.");
+  }
+  return directory;
+}
+
+async function assistedDirectorySnapshot(transaction, expectedDigest) {
+  const [pilot, general, smoke, infrastructure, sanitation, ...records] = await transaction.getAll(
+    pilotConfigRef, db.doc("routingConfig/general"), smokeConfigRef,
+    db.doc("categories/infrastructure"), db.doc("categories/sanitation"),
+    ...assistedIds.flatMap((id) => [db.doc(`authorities/${id}`), db.doc(`publicAuthorities/${id}`)]));
+  if ([pilot, general, smoke].some((config) => config.get("enabled") === true) ||
+      [infrastructure, sanitation].some((category) => category.get("isActive") !== true) ||
+      records.some((record) => !record.exists) ||
+      directoryDigest(records.map((record) => ({
+        path: record.ref.path,
+        fields: Object.fromEntries(assistedSnapshotFields.map((key) => [key, record.get(key) ?? null])),
+      }))) !== expectedDigest) {
+    throw new HttpsError("failed-precondition", "Assisted routing prerequisites or the reviewed directory snapshot changed.");
   }
   return Object.fromEntries(assistedIds.map((id, index) => {
     const privateRecord = records[index * 2];
@@ -713,6 +721,60 @@ async function changeAssistedRouting(uid, data, preparing) {
   });
 }
 
+async function activateAssistedRouting(uid, data) {
+  if (!hasExactKeys(data, ["operation", "revision", "previousRevision", "directoryDigest", "supportedBuilds"]) ||
+      typeof data.directoryDigest !== "string" || !/^[a-f0-9]{64}$/.test(data.directoryDigest) ||
+      !Array.isArray(data.supportedBuilds) || data.supportedBuilds.length !== 1) {
+    throw new HttpsError("invalid-argument", "Supply one reviewed Android build and the prior restricted revision.");
+  }
+  const revision = documentId(data.revision, "routing revision");
+  const previousRevision = documentId(data.previousRevision, "previous revision");
+  const build = documentId(data.supportedBuilds[0], "Android build");
+  if (revision === previousRevision) {
+    throw new HttpsError("invalid-argument", "Choose a fresh ordinary revision.");
+  }
+  const directoryDigest = data.directoryDigest;
+  const event = {targetType: "routingConfig", targetId: "assisted"};
+  const action = {...event, revision, previousRevision, directoryDigest, actionType: "activate_assisted_routing"};
+  const conflict = () => new HttpsError("failed-precondition", "The reviewed restricted pilot or ordinary activation audit does not match.");
+  return db.runTransaction(async (transaction) => {
+    const [admin, current, activated, prepared, opened, closed, reusedPrepare, reusedOpen, reusedClose] =
+      await transaction.getAll(db.doc(`users/${uid}`), assistedConfigRef, assistedAuditRef("activate", revision),
+        ...["prepare", "open", "disable"].map((step) => assistedAuditRef(step, previousRevision)),
+        ...["prepare", "open", "disable"].map((step) => assistedAuditRef(step, revision)));
+    checkAdminProfile(admin);
+    if (current.get("revision") === revision && current.get("access") === "ordinary" &&
+        current.get("enabled") === true && !reusedClose.exists && verifiedAudit(activated, action) &&
+        current.get("previousRevision") === previousRevision && current.get("directoryDigest") === directoryDigest &&
+        sameDirectoryData(current.get("supportedBuilds"), [build]) &&
+        sameDirectoryData(activated.get("supportedBuilds"), [build]) &&
+        sameDirectoryData(current.get("authorityFingerprints"), activated.get("authorityFingerprints"))) {
+      return {revision, enabled: true, auditId: activated.id};
+    }
+    const prior = {...event, revision: previousRevision};
+    const scope = {citizenUid: current.get("citizenUid"), build, directoryDigest};
+    const openedAt = opened.get("openedAt")?.toMillis?.();
+    const expiresAt = opened.get("expiresAt")?.toMillis?.();
+    const closedAt = closed.get("createdAt")?.toMillis?.();
+    if (current.get("revision") !== previousRevision || current.get("access") !== "restricted" ||
+        current.get("enabled") !== false || current.get("build") !== build ||
+        current.get("directoryDigest") !== directoryDigest || !scope.citizenUid ||
+        activated.exists || [reusedPrepare, reusedOpen, reusedClose].some((audit) => audit.exists) ||
+        !verifiedAudit(prepared, {...prior, ...scope, actionType: "prepare_assisted_routing"}) ||
+        !verifiedAudit(opened, {...prior, ...scope, actionType: "open_restricted_assisted_routing"}) ||
+        !verifiedAudit(closed, {...prior, actionType: "disable_assisted_routing"}) ||
+        !(openedAt <= closedAt && closedAt < expiresAt && expiresAt - openedAt === 15 * 60 * 1000) ||
+        current.get("expiresAt")?.toMillis?.() !== expiresAt) throw conflict();
+    const authorityFingerprints = await assistedDirectorySnapshot(transaction, directoryDigest);
+    if ([current, prepared, opened].some((record) =>
+      !sameDirectoryData(record.get("authorityFingerprints"), authorityFingerprints))) throw conflict();
+    const configuration = {revision, previousRevision, directoryDigest, supportedBuilds: [build], authorityFingerprints};
+    transaction.set(assistedConfigRef, {...configuration, access: "ordinary", enabled: true});
+    writeAudit(transaction, activated.ref, {...action, supportedBuilds: [build], authorityFingerprints}, uid);
+    return {revision, enabled: true, auditId: activated.id};
+  });
+}
+
 async function disableRouting(uid, data, target) {
   const revision = documentId(data.revision, "routing revision");
   if (Object.keys(data).some((key) => key !== "operation" && key !== "revision")) {
@@ -749,6 +811,7 @@ exports.saveAuthority = onCall({minInstances: 0, maxInstances: 1}, async (reques
   if (data.operation === "disableAssistedRouting") return disableRouting(uid, data, "assisted");
   if (data.operation === "prepareAssistedRouting") return changeAssistedRouting(uid, data, true);
   if (data.operation === "openRestrictedAssistedRouting") return changeAssistedRouting(uid, data, false);
+  if (data.operation === "activateAssistedRouting") return activateAssistedRouting(uid, data);
   const smokeStep = smokeOperations.get(data.operation);
   if (smokeStep) return changeControlledSmoke(uid, data, smokeStep);
   if (data.operation === "enrichSepangRouting") return enrichSepang(uid, data);
