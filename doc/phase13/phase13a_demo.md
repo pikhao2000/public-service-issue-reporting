@@ -1,4 +1,21 @@
-# Reproduce the isolated Android FYP demonstration
+# Android FYP demonstration procedure
+
+Use the matching artifact and environment. Both APKs share the application ID and debug signer. Keep their installations on separate emulator instances and their APK files outside Git.
+
+| Demonstration | Retained file in the sibling FYP_Demo_Artifacts folder | Client source | Firebase environment |
+| --- | --- | --- | --- |
+| Cloud assisted authority selection | phase13a-assisted-5732ba0-android-x64.apk | 5732ba0 | fypdemo-7745f with LOCAL_FIREBASE=false |
+| Isolated reporting, mock Gemini/email, camera and playback | phase12c-demo-459aa7e-android-x64.apk | 459aa7e | demo-fyp-routing with LOCAL_FIREBASE=true |
+
+## Cloud-assisted selection
+
+- Use the existing Pixel 6a Android x86_64 emulator and its active Citizen session. Identify its device serial with adb devices and verify the existing app before replacing anything. If the matching APK is already installed, reuse it.
+- Check SHA-256 **ebe232d9b3883d997f938706a37230a0440297b66cd6e7b37e6be4131b082673**. The retained file matched the pulled installed APK. The approved build marker is **phase13a2-assisted-pixel6a-v1**. The Flutter client and Android source match 5732ba0. The later assisted lifecycle changes are server-side.
+- The Android Debug signing certificate has subject C=US, O=Android, CN=Android Debug, SHA-256 d66fe96032247076425e66d22d9052f1614c12cb90b04f75c391257d4ecac349 and SHA-1 2426e6eed220651c7d38602f8d92a4bcb8667a66. This is the supervised demonstration build. An independently release-signed distribution has not been verified.
+- Sign in with an existing active cloud Citizen when needed. Open Report an Issue, pin the location, then select the applicable category and service. Confirm the state or jurisdiction if prompted, or the subscribed provider when applicable. Demonstrate a relevant suggestion and a no-match option. Leave the form without submitting, attaching media, drafting with Gemini or sending mail.
+- The active audited revision covers Sepang, MBPP, TNB, Unifi and SADA. Assisted selection uses Citizen declarations of jurisdiction and service responsibility. Independently verified geographic routing and normal authority forwarding remain disabled. Assisted submissions create held email entries.
+
+## Reproduce the isolated Android FYP demonstration
 
 ## Artifact and scope
 
