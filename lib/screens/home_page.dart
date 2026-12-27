@@ -126,7 +126,9 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     final routing = switch (readiness?.mode) {
-      RoutingMode.pilot || RoutingMode.general => readiness,
+      RoutingMode.pilot ||
+      RoutingMode.general ||
+      RoutingMode.assisted => readiness,
       _ => null,
     };
     final localRouting =
@@ -140,6 +142,7 @@ class _HomePageState extends State<HomePage> {
     final issue = await navigator.push<Issue>(
       MaterialPageRoute(
         builder: (context) => ReportIssuePage(
+          assistedRouting: routing?.mode == RoutingMode.assisted,
           routingBoundaries: routing?.mode == RoutingMode.general
               ? routing!.boundaries
               : null,
@@ -166,7 +169,12 @@ class _HomePageState extends State<HomePage> {
               : (issue) => backend.submitReport(
                   requestId,
                   issue,
-                  generalRoutingRevision: routing?.revision,
+                  generalRoutingRevision: routing?.mode == RoutingMode.general
+                      ? routing?.revision
+                      : null,
+                  assistedRoutingRevision: routing?.mode == RoutingMode.assisted
+                      ? routing?.revision
+                      : null,
                 ),
         ),
       ),

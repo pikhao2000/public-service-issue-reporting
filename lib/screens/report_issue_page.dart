@@ -20,6 +20,7 @@ class ReportIssuePage extends StatefulWidget {
     this.loadOptions,
     this.loadRoutingAuthorities,
     this.routingBoundaries,
+    this.assistedRouting = false,
     this.pickLocation,
     this.lookupAddress,
     this.analyzePhoto,
@@ -30,6 +31,7 @@ class ReportIssuePage extends StatefulWidget {
   final Future<List<Map<String, String>>> Function()? loadOptions;
   final Future<List<AuthorityOption>> Function()? loadRoutingAuthorities;
   final Map<String, RoutingBoundary>? routingBoundaries;
+  final bool assistedRouting;
   final Future<LatLng?> Function(LatLng?)? pickLocation;
   final Future<List<Placemark>> Function(double, double)? lookupAddress;
   final Future<Map<String, dynamic>> Function(Uint8List)? analyzePhoto;
@@ -62,6 +64,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
   RoutingLocation _routingLocation = const RoutingLocation();
   String? _service;
   String? _provider;
+  bool _confirmedResponsibility = false;
   static const _pilotMappings = [
     LocalityJurisdiction(
       stateCode: 'selangor',
@@ -107,7 +110,8 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
   AuthorityMatch get _authorityMatch =>
       AuthorityMatcher(
         _authoritiesAtPin,
-        localityMappings: widget.routingBoundaries == null
+        localityMappings:
+            widget.routingBoundaries == null && !widget.assistedRouting
             ? _pilotMappings
             : const [],
       ).match(
@@ -126,6 +130,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
   void _changeCategory(String value) {
     if (_category == value) return;
     _category = value;
+    _confirmedResponsibility = false;
     if (!_services.containsKey(_service)) {
       _service = null;
       _provider = null;
@@ -182,6 +187,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
       if (_pin != pin) _address.clear();
       if (_routingEnabled && _pin != pin) {
         _routingLocation = const RoutingLocation();
+        _confirmedResponsibility = false;
       }
       _pin = pin;
       _lookingUpAddress = true;
@@ -233,13 +239,20 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
       _lookingUpAddress = false;
       if (_routingEnabled) {
         final hint = locationHints.length == 1 ? locationHints.single : null;
-        _routingLocation =
+        final resolved =
             _locationFromBoundaries() ??
             RoutingLocation(
               stateCode: hint?.$1,
               localityCode: hint?.$2,
               isAmbiguous: locationHints.length > 1,
             );
+        if (!widget.assistedRouting ||
+            _routingLocation.stateCode != resolved.stateCode ||
+            _routingLocation.localityCode != resolved.localityCode ||
+            _routingLocation.isAmbiguous != resolved.isAmbiguous) {
+          _routingLocation = resolved;
+          _confirmedResponsibility = false;
+        }
         _refreshAuthority();
       }
       if (edits != _addressEdits) return;
@@ -576,24 +589,45 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
     Map<String, String?>? routing;
     if (_routingEnabled) {
       final match = _authorityMatch;
-      if (_lookingUpAddress || match.retainSelection(_council) == null) {
+      if (_lookingUpAddress ||
+          match.retainSelection(_council) == null ||
+          widget.assistedRouting &&
+              (_pin == null || !_confirmedResponsibility)) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Select a verified responsible authority.'),
+          SnackBar(
+            content: Text(
+              widget.assistedRouting
+                  ? 'Select an authority and confirm its service responsibility.'
+                  : 'Select a verified responsible authority.',
+            ),
           ),
         );
         return;
       }
-      final area = widget.routingBoundaries == null
+      final area = widget.assistedRouting
+          ? match.primary
+                .firstWhere((authority) => authority.id == _council)
+                .coverage
+                .firstWhere(
+                  (coverage) =>
+                      coverage.stateCodes.contains(
+                        _routingLocation.stateCode,
+                      ) &&
+                      (coverage.districtCode == null ||
+                          coverage.districtCode == match.districtCode) &&
+                      (coverage.jurisdictionCode == null ||
+                          coverage.jurisdictionCode == match.jurisdictionCode),
+                )
+          : widget.routingBoundaries == null
           ? null
           : match.primary
                 .firstWhere((authority) => authority.id == _council)
                 .coverage
                 .first;
       routing = {
-        'stateCode': area == null
-            ? _routingLocation.stateCode
-            : area.stateCodes.single,
+        'stateCode': widget.routingBoundaries != null
+            ? area!.stateCodes.single
+            : _routingLocation.stateCode,
         'districtCode': area == null ? match.districtCode : area.districtCode,
         'jurisdictionCode': area == null
             ? match.jurisdictionCode
@@ -729,7 +763,9 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
       onChanged: (_) => setState(() {
         _addressEdits++;
         _addressFeedback = null;
-        if (_routingEnabled && widget.routingBoundaries == null) {
+        if (_routingEnabled &&
+            widget.routingBoundaries == null &&
+            !widget.assistedRouting) {
           _routingLocation = const RoutingLocation();
           _refreshAuthority();
         }
@@ -799,6 +835,9 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
 
   List<Widget> _routingFields() {
     if (_lookingUpAddress) return [];
+    if (widget.assistedRouting && _pin == null) {
+      return const [Text('Confirm a map pin to see suggested authorities.')];
+    }
     final result = _authorityMatch;
     final authorities = _authoritiesAtPin;
     final outsideBoundary =
@@ -809,6 +848,9 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
         for (final coverage in authority.coverage)
           if (authority.isActive &&
               authority.hasEligibleEmail &&
+              (!widget.assistedRouting ||
+                  (_service != null &&
+                      authority.supports(_category, _service!))) &&
               coverage.status == AuthorityCoverageStatus.verified &&
               coverage.stateCodes.contains(state) &&
               coverage.jurisdictionCode != null)
@@ -852,6 +894,13 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
         authority.id: '${authority.name} (escalation)',
     };
     return [
+      if (widget.assistedRouting) ...[
+        const Text(
+          'Suggested authorities are based on your selected location and confirmed service responsibility. Admin will review your selection.',
+        ),
+        if (_routingLocation.localityCode case final locality?)
+          Text('Map locality suggestion • $locality'),
+      ],
       if (widget.routingBoundaries != null && _pin == null)
         const Text('Confirm a map pin to find a responsible authority.')
       else if (!outsideBoundary &&
@@ -868,6 +917,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
           null,
           (value) => setState(() {
             _routingLocation = RoutingLocation(stateCode: value);
+            _confirmedResponsibility = false;
             _refreshAuthority();
           }),
         )
@@ -879,6 +929,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
               ? null
               : () => setState(() {
                   _routingLocation = const RoutingLocation();
+                  _confirmedResponsibility = false;
                   _refreshAuthority();
                 }),
           child: Text('Change state (${state.replaceAll('-', ' ')})'),
@@ -888,6 +939,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
           setState(() {
             if (_service != value) _provider = null;
             _service = value;
+            _confirmedResponsibility = false;
             _refreshAuthority();
           });
         }),
@@ -895,6 +947,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
         _routingSelect('Subscribed provider', providers, _provider, (value) {
           setState(() {
             _provider = value;
+            _confirmedResponsibility = false;
             _refreshAuthority();
           });
         }),
@@ -908,8 +961,10 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
           (value) => setState(() {
             _routingLocation = RoutingLocation(
               stateCode: state,
+              localityCode: _routingLocation.localityCode,
               jurisdictionCode: value,
             );
+            _confirmedResponsibility = false;
             _refreshAuthority();
           }),
         ),
@@ -923,9 +978,11 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
           (value) => setState(() {
             _routingLocation = RoutingLocation(
               stateCode: state,
+              localityCode: _routingLocation.localityCode,
               districtCode: value,
               jurisdictionCode: _routingLocation.jurisdictionCode,
             );
+            _confirmedResponsibility = false;
             _refreshAuthority();
           }),
         ),
@@ -933,8 +990,28 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
         'Responsible Authority / Service Provider',
         options,
         _council,
-        (value) => setState(() => _council = value ?? ''),
+        (value) => setState(() {
+          _council = value ?? '';
+          _confirmedResponsibility = false;
+        }),
       ),
+      if (widget.assistedRouting && options.containsKey(_council))
+        CheckboxListTile(
+          contentPadding: EdgeInsets.zero,
+          value: _confirmedResponsibility,
+          onChanged: _saving
+              ? null
+              : (value) =>
+                    setState(() => _confirmedResponsibility = value ?? false),
+          title: Text(switch (_service) {
+            'tnb_streetlight' => 'I confirm TNB maintains this streetlight.',
+            'internet' => 'I confirm this is my subscribed provider.',
+            'electricity_supply' || 'water_supply' =>
+              'I confirm this provider serves the reported location.',
+            _ =>
+              'I confirm this council covers the location and is responsible for the selected service.',
+          }),
+        ),
       if (result.fallback != RoutingFallback.none)
         Padding(
           padding: const EdgeInsets.only(top: 8),
@@ -958,7 +1035,10 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
                       'Service coverage could not be verified for this location.',
                     RoutingFallback.escalationOnly =>
                       'Only an escalation recipient matches.',
-                    _ => 'No verified email-eligible organization matches.',
+                    _ =>
+                      widget.assistedRouting
+                          ? 'No reviewed authority matches these selections.'
+                          : 'No verified email-eligible organization matches.',
                   },
           ),
         ),

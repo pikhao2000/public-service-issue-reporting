@@ -8,7 +8,7 @@ import '../models/issue.dart';
 import '../models/authority_option.dart';
 import '../models/routing_boundary.dart';
 
-enum RoutingMode { disabled, unavailable, pilot, general }
+enum RoutingMode { disabled, unavailable, pilot, general, assisted }
 
 typedef RoutingReadiness = ({
   List<AuthorityOption> authorities,
@@ -51,6 +51,7 @@ class FirebaseBackend {
           .call<Map<String, dynamic>>({
             'action': 'routingReadiness',
             if (supportsGeneral) 'routingProtocol': 2,
+            if (supportsGeneral) 'assistedProtocol': 1,
             if (_routingBuild.isNotEmpty) 'routingBuild': _routingBuild,
           });
       final data = response.data;
@@ -97,6 +98,7 @@ class FirebaseBackend {
       final mode = switch (data['mode']) {
         'pilot' || null => RoutingMode.pilot,
         'general' => RoutingMode.general,
+        'assisted' => RoutingMode.assisted,
         'disabled' => RoutingMode.disabled,
         'unavailable' => RoutingMode.unavailable,
         _ => throw const FormatException('Unknown routing mode.'),
@@ -128,13 +130,33 @@ class FirebaseBackend {
       }
       final boundaries = <String, RoutingBoundary>{};
       String? revision;
-      if (mode == RoutingMode.general) {
+      if (mode == RoutingMode.general || mode == RoutingMode.assisted) {
         revision = data['revision'] as String;
         if (!RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(revision) ||
             revision.startsWith('__') && revision.endsWith('__') ||
             rawAuthorities.length > 19) {
           return null;
         }
+      }
+      if (mode == RoutingMode.assisted) {
+        const ids = {'sepang', 'mbpp', 'tnb', 'unifi', 'sada'};
+        if (authorities.map((authority) => authority.id).toSet().length !=
+                authorities.length ||
+            authorities.any(
+              (authority) =>
+                  !ids.contains(authority.id) ||
+                  !authority.isActive ||
+                  !authority.hasEligibleEmail ||
+                  authority.role != AuthorityRole.primary ||
+                  authority.coverage.any(
+                    (area) => area.status != AuthorityCoverageStatus.verified,
+                  ),
+            ) ||
+            rawAuthorities.any((raw) => (raw as Map).containsKey('boundary'))) {
+          return null;
+        }
+      }
+      if (mode == RoutingMode.general) {
         for (final raw in rawAuthorities) {
           final id = raw['id'] as String;
           if (boundaries.containsKey(id)) return null;
@@ -307,16 +329,22 @@ class FirebaseBackend {
     String requestId,
     Issue issue, {
     String? generalRoutingRevision,
+    String? assistedRoutingRevision,
   }) async {
     try {
-      await _submitWithFunctions(requestId, issue, generalRoutingRevision);
+      await _submitWithFunctions(
+        requestId,
+        issue,
+        generalRoutingRevision: generalRoutingRevision,
+        assistedRoutingRevision: assistedRoutingRevision,
+      );
     } on FirebaseFunctionsException catch (error) {
       if (error.code != 'not-found') rethrow;
       if (issue.routing != null) {
         throw FirebaseFunctionsException(
           code: 'unavailable',
           message:
-              'Verified routing is temporarily unavailable. Your report is still open. Try again.',
+              'Authority selection is temporarily unavailable. Your report is still open. Try again.',
         );
       }
       if (issue.attachments.isNotEmpty) {
@@ -359,9 +387,10 @@ class FirebaseBackend {
 
   Future<void> _submitWithFunctions(
     String requestId,
-    Issue issue,
+    Issue issue, {
     String? generalRoutingRevision,
-  ) async {
+    String? assistedRoutingRevision,
+  }) async {
     await _functions.httpsCallable('submitIssue').call({
       'requestId': requestId,
       'aiAssisted': issue.aiAssisted,
@@ -373,6 +402,10 @@ class FirebaseBackend {
       if (issue.routing != null) 'routing': issue.routing,
       if (generalRoutingRevision != null)
         'generalRoutingRevision': generalRoutingRevision,
+      if (assistedRoutingRevision != null) ...{
+        'assistedRoutingRevision': assistedRoutingRevision,
+        'confirmedResponsibility': true,
+      },
       if (issue.routing != null &&
           _routingBuild.isNotEmpty &&
           !const bool.fromEnvironment('LOCAL_FIREBASE'))
@@ -588,6 +621,7 @@ class AdminIssue {
     this.category,
     this.createdAt,
     this.location,
+    this.assistedConfirmation,
     required this.id,
     required this.title,
     required this.description,
@@ -601,6 +635,23 @@ class AdminIssue {
   ) {
     final data = document.data();
     final point = data['location'];
+    final routing = data['routing'];
+    final assistedConfirmation =
+        data['routingMethod'] == 'assisted' &&
+            data['confirmedResponsibility'] == true &&
+            routing is Map
+        ? [
+            for (final key in [
+              'stateCode',
+              'districtCode',
+              'jurisdictionCode',
+              'serviceCode',
+              'providerCode',
+            ])
+              if (routing[key] case final String value)
+                value.replaceAll(RegExp('[-_]'), ' '),
+          ].join(' · ')
+        : null;
     final location =
         point is GeoPoint &&
             point.latitude.isFinite &&
@@ -613,6 +664,7 @@ class AdminIssue {
         : null;
     return AdminIssue(
       location: location,
+      assistedConfirmation: assistedConfirmation,
       moderationStatus: data['moderationStatus'] as String?,
       id: document.id,
       title: data['title'] as String,
@@ -630,6 +682,7 @@ class AdminIssue {
   final String? category;
   final DateTime? createdAt;
   final GeoPoint? location;
+  final String? assistedConfirmation;
   final String title;
   final String description;
   final String address;

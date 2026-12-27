@@ -327,6 +327,7 @@ void main() {
     Future<List<Placemark>> Function(double, double)? lookupAddress,
     bool stubAi = false,
     bool pilotOnly = false,
+    bool assistedRouting = false,
     Map<String, RoutingBoundary>? routingBoundaries,
     Future<void> Function(Issue)? onSubmit,
   }) async {
@@ -337,6 +338,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: ReportIssuePage(
+          assistedRouting: assistedRouting,
           routingBoundaries: routingBoundaries,
           loadOptions: () async => [
             {'infrastructure': 'Infrastructure', 'sanitation': 'Sanitation'},
@@ -598,6 +600,113 @@ void main() {
       });
       expect(old.hasEligibleEmail, isFalse);
       expect(old.id, 'legacy');
+    },
+  );
+
+  test('assisted readiness requires a reviewed projection and revision', () {
+    final response = {
+      ...androidReadiness(
+        coverage: [
+          {
+            'stateCodes': ['selangor'],
+            'jurisdictionCode': 'mps-sepang',
+            'status': 'verified',
+          },
+        ],
+      ),
+      'mode': 'assisted',
+      'revision': 'assisted-fixture-v1',
+    };
+    final result = FirebaseBackend.decodeRoutingReadiness(response);
+    expect(result?.mode, RoutingMode.assisted);
+    expect(result?.boundaries, isEmpty);
+    expect(result?.revision, 'assisted-fixture-v1');
+    expect(
+      FirebaseBackend.decodeRoutingReadiness({...response, 'revision': null}),
+      isNull,
+    );
+  });
+
+  testWidgets(
+    'assisted reporting requires confirmation and preserves the draft',
+    (tester) async {
+      var picks = 0;
+      Issue? submitted;
+      await openReport(
+        tester,
+        assistedRouting: true,
+        pilotOnly: true,
+        pickLocation: (_) async => switch (picks++) {
+          0 => const LatLng(2.92, 101.65),
+          1 => null,
+          _ => const LatLng(2.93, 101.69),
+        },
+        lookupAddress: (lat, _) async => [
+          if (lat == 2.92)
+            const Placemark(
+              locality: 'Cyberjaya',
+              administrativeArea: 'Selangor',
+            )
+          else
+            const Placemark(
+              locality: 'Putrajaya',
+              administrativeArea: 'Putrajaya',
+            ),
+        ],
+        onSubmit: (issue) async {
+          submitted = issue;
+          throw StateError('Synthetic submission failure');
+        },
+      );
+      await tester.enterText(
+        find.byType(TextFormField).first,
+        'Synthetic title',
+      );
+      await choose(tester, 'Category', 'Infrastructure');
+      await tester.tap(find.text('Pin on map'));
+      await tester.pumpAndSettle();
+      expect(find.text('Cyberjaya, Selangor'), findsOneWidget);
+      await choose(tester, 'Service type', 'Municipal streetlight');
+      expect(
+        find.text('Confirm the location or local authority area.'),
+        findsOneWidget,
+      );
+      expect(find.byType(CheckboxListTile), findsNothing);
+      await choose(tester, 'Confirm local authority area', sepang.name);
+      await choose(tester, selector, sepang.name);
+      await tester.enterText(
+        find.byType(TextFormField).last,
+        'Synthetic description',
+      );
+      await tester.ensureVisible(find.text('Submit'));
+      await tester.tap(find.text('Submit'));
+      await tester.pumpAndSettle();
+      expect(submitted, isNull);
+      await tester.ensureVisible(find.byType(CheckboxListTile));
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Submit'));
+      await tester.tap(find.text('Submit'));
+      await tester.pumpAndSettle();
+      expect(submitted?.routing?['jurisdictionCode'], 'mps-sepang');
+      expect(submitted?.routing?['districtCode'], isNull);
+      await tester.ensureVisible(find.textContaining('Change pin'));
+      await tester.tap(find.textContaining('Change pin'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        isTrue,
+      );
+      await tester.tap(find.textContaining('Change pin'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('No reviewed authority matches these selections.'),
+        findsOneWidget,
+      );
+      expect(find.byType(CheckboxListTile), findsNothing);
+      expect(find.text('Synthetic title'), findsOneWidget);
+      expect(find.text('Synthetic description'), findsOneWidget);
+      expect(find.text('Putrajaya'), findsOneWidget);
     },
   );
 }

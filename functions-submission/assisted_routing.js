@@ -1,0 +1,53 @@
+const {authorityFingerprint} = require("./general_routing");
+
+const infrastructure = "infrastructure";
+const municipal = {
+  municipal_streetlight: infrastructure,
+  municipal_road: infrastructure,
+  public_facility: infrastructure,
+};
+const reviewedStates = ["selangor", "penang", "kedah"];
+const scope = new Map([
+  ["sepang", {states: ["selangor"], jurisdiction: "mps-sepang", services: municipal}],
+  ["mbpp", {states: ["penang"], jurisdiction: "mbpp",
+    services: {...municipal, waste: "sanitation", local_drainage: "sanitation"}}],
+  ["tnb", {states: reviewedStates,
+    services: {electricity_supply: infrastructure, tnb_streetlight: infrastructure}}],
+  ["unifi", {states: reviewedStates, provider: "unifi", services: {internet: infrastructure}}],
+  ["sada", {states: ["kedah"], services: {water_supply: infrastructure}}],
+]);
+
+function assistedApprovals(config) {
+  const approvals = config?.authorityFingerprints;
+  if (config?.enabled !== true || typeof config.revision !== "string" ||
+      !/^[A-Za-z0-9_-]{1,128}$/.test(config.revision) || /^__.*__$/.test(config.revision) ||
+      !approvals || typeof approvals !== "object" || Array.isArray(approvals)) return null;
+  const entries = Object.entries(approvals);
+  if (!entries.length || entries.some(([id, fingerprint]) =>
+    !scope.has(id) || typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(fingerprint))) return null;
+  return new Map(entries);
+}
+
+function assistedDirectoryEntry(record, approvedFingerprint) {
+  const reviewed = scope.get(record.id);
+  if (!record.exists || !reviewed || !approvedFingerprint || record.get("testOnly") === true ||
+      authorityFingerprint(record.data()) !== approvedFingerprint) return null;
+  const routing = record.get("routing");
+  if (routing?.role !== "primary" || (routing.providerCode ?? null) !== (reviewed.provider ?? null)) return null;
+  const coverage = (Array.isArray(routing.coverage) ? routing.coverage : [])
+    .filter((area) => area?.status === "verified" && Array.isArray(area.stateCodes) &&
+      (area.jurisdictionCode ?? null) === (reviewed.jurisdiction ?? null) &&
+      (reviewed.jurisdiction || area.districtCode == null))
+    .map((area) => ({
+      status: "verified",
+      stateCodes: reviewed.states.filter((state) => area.stateCodes.includes(state)),
+      districtCode: area.districtCode ?? null,
+      jurisdictionCode: area.jurisdictionCode ?? null,
+    }))
+    .filter((area) => area.stateCodes.length > 0);
+  const pairs = Object.entries(reviewed.services).filter(([service, category]) =>
+    routing.serviceCategoryIds?.[service] === category);
+  return coverage.length && pairs.length ? {coverage, pairs} : null;
+}
+
+module.exports = {assistedApprovals, assistedDirectoryEntry};

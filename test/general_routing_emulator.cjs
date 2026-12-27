@@ -209,6 +209,109 @@ async function main() {
   await submit(second, { requestId: randomUUID(), authorityId: legacyId, routing: undefined, generalRoutingRevision: undefined });
 
   console.log("General routing emulator checks passed: modes, ordinary Citizens, projection privacy, forged and stale selections, private submissions, same-ID retry, legacy compatibility, and audited rollback.");
+
+  const assistedConfig = db.doc("routingConfig/assisted");
+  const assistedRevision = "assisted-fixture-v1";
+  const cases = [
+    ["sepang", "selangor", "mps-sepang", "municipal_streetlight", null],
+    ["mbpp", "penang", "mbpp", "municipal_streetlight", null],
+    ["tnb", "selangor", null, "tnb_streetlight", null],
+    ["unifi", "penang", null, "internet", "unifi"],
+    ["sada", "kedah", null, "water_supply", null],
+  ];
+  const records = cases.map(([id, stateCode, jurisdictionCode, service, providerCode]) => {
+    const entry = authority(`Synthetic ${id}`, "verified", service, providerCode, id === "sepang");
+    entry.routing.coverage = [{ stateCodes: [stateCode], districtCode: null, jurisdictionCode, status: "verified" }];
+    return [id, entry];
+  });
+  await Promise.all(records.map(async ([id, entry]) => {
+    await db.doc(`authorities/${id}`).set(entry);
+    await db.doc(`publicAuthorities/${id}`).set({authorityName: entry.authorityName, isActive: entry.isActive});
+  }));
+  const approvals = Object.fromEntries(records.map(([id, entry]) => [id, authorityFingerprint(entry)]));
+  await assistedConfig.set({ enabled: true, revision: assistedRevision, authorityFingerprints: approvals });
+  const readAssisted = (user, status) => readiness(user, {assistedProtocol: 1}, status);
+  assert.equal((await readiness(citizen)).mode, "disabled");
+  await readAssisted(null, 401);
+  await readAssisted(inactive, 403);
+  await readAssisted(admin, 403);
+  for (const user of [citizen, second]) {
+    const result = await readAssisted(user);
+    assert.equal(result.mode, "assisted");
+    assert.equal(result.revision, assistedRevision);
+    assert.deepEqual(result.authorities.map(({id}) => id).sort(), cases.map(([id]) => id).sort());
+    assert.doesNotMatch(JSON.stringify(result), /complaintEmail|verificationSource|authorityFingerprint|boundary|reports@/);
+    assert.equal((await fetch(`${root}/routingConfig/assisted`, {headers: user.headers})).status, 403);
+  }
+  assert.equal((await fetch(`${root}/publicAuthorities/mbpp`, {headers: citizen.headers})).status, 403);
+  await config.set(fixture);
+  assert.equal((await readAssisted(citizen)).mode, "general");
+  await config.update({enabled: false});
+  await pilot.update({enabled: true});
+  assert.equal((await readiness(citizen, {routingBuild: build, assistedProtocol: 1})).mode, "pilot");
+  assert.equal((await readAssisted(second)).mode, "disabled");
+  await pilot.update({enabled: false});
+  const issueFor = ([id, stateCode, jurisdictionCode, serviceCode, providerCode]) => ({
+    ...draft, title: "Synthetic assisted report", requestId: randomUUID(),
+    authorityId: id, generalRoutingRevision: undefined, assistedRoutingRevision: assistedRevision,
+    confirmedResponsibility: true,
+    routing: {stateCode, districtCode: null, jurisdictionCode, serviceCode, providerCode, role: "primary"},
+  });
+  const assistedSubmit = (report, expected = 200, user = citizen) => call("submitIssue", user, report, expected);
+  const sepang = issueFor(cases[0]);
+  await assistedSubmit({...sepang, confirmedResponsibility: false}, 400);
+  await assistedSubmit({...sepang, assistedRoutingRevision: undefined}, 400);
+  await assistedSubmit({...sepang, recipientEmail: "untrusted@fixture.example.org"}, 400);
+  await assistedSubmit({...sepang, routingMethod: "general"}, 400);
+  await assistedSubmit({...sepang, location: null}, 400);
+  await assistedSubmit({...sepang, authorityId: legacyId}, 400);
+  await assistedSubmit({...sepang, routing: {...sepang.routing, stateCode: "penang"}}, 400);
+  await assistedSubmit({...sepang, routing: {...sepang.routing, jurisdictionCode: null}}, 400);
+  await assistedSubmit({...sepang, categoryId: "sanitation"}, 400);
+  await assistedSubmit({...sepang, routing: {...sepang.routing, serviceCode: "road_unknown"}}, 400);
+  const unifi = issueFor(cases[3]);
+  await assistedSubmit({...unifi, routing: {...unifi.routing, providerCode: null}}, 400);
+  await assistedSubmit({...unifi, routing: {...unifi.routing, providerCode: "wrong"}}, 400);
+  const mbppRef = db.doc("authorities/mbpp");
+  await mbppRef.update({complaintEmail: "changed@fixture.example.org"});
+  assert.ok(!(await readAssisted(citizen)).authorities.some(({id}) => id === "mbpp"));
+  await assistedSubmit(issueFor(cases[1]), 400);
+  await mbppRef.set(records[1][1]);
+  for (const [index, spec] of cases.entries()) {
+    const input = index === 0 ? sepang : issueFor(spec);
+    const result = await assistedSubmit(input);
+    const savedRef = db.doc(`issues/${result.issueId}`);
+    const savedIssue = await savedRef.get();
+    assert.equal(savedIssue.get("routingMethod"), "assisted");
+    assert.equal(savedIssue.get("confirmedResponsibility"), true);
+    assert.equal(savedIssue.get("status"), "pending");
+    assert.equal(savedIssue.get("moderationStatus"), "pending_review");
+    assert.deepEqual(savedIssue.get("routing"), input.routing);
+    assert.equal((await fetch(`${root}/issues/${result.issueId}`, {headers: admin.headers})).status, 200);
+    assert.equal((await fetch(`${root}/issues/${result.issueId}`, {headers: second.headers})).status, 403);
+    assert.deepEqual(await assistedSubmit(input), result);
+    const held = await savedRef.collection("emailLogs").get();
+    assert.equal(held.size, 1);
+    assert.equal(held.docs[0].get("recipientEmail"), records[index][1].complaintEmail);
+    assert.equal(held.docs[0].get("deliveryStatus"), "held");
+  }
+  const disable = (user, expected, selectedRevision = assistedRevision) =>
+    call("saveAuthority", user, {operation: "disableAssistedRouting", revision: selectedRevision}, expected);
+  await disable(null, 401);
+  await disable(citizen, 403);
+  await disable(inactiveAdmin, 403);
+  await disable(admin, 400, "stale-assisted-revision");
+  const [first, repeated] = await Promise.all([disable(admin), disable(admin)]);
+  assert.deepEqual(first, repeated);
+  assert.equal((await db.doc(`adminLogs/${first.auditId}`).get()).get("actionType"), "disable_assisted_routing");
+  assert.equal((await db.collection("adminLogs").where("targetId", "==", "assisted").get()).size, 1);
+  assert.equal((await assistedConfig.get()).get("enabled"), false);
+  assert.equal((await readAssisted(citizen)).mode, "disabled");
+  await assistedSubmit(issueFor(cases[0]), 400);
+  await assistedSubmit(sepang);
+  await submit(second, { requestId: randomUUID(), authorityId: "sepang", routing: undefined, generalRoutingRevision: undefined });
+  assert.equal((await report.get()).get("routingMethod"), undefined);
+  console.log("Assisted routing emulator checks passed: five authorities, declarations, exclusions, snapshot drift, private reports, held email, mode compatibility and audited rollback.");
 }
 
 main().catch((error) => {

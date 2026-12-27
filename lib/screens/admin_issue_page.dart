@@ -112,6 +112,13 @@ class _AdminIssuePageState extends State<AdminIssuePage> {
                   child: Column(
                     children: [
                       _summaryRow('Location', issue.address),
+                      if (issue.assistedConfirmation case final basis?) ...[
+                        _summaryRow('Routing', 'Assisted authority selection'),
+                        _summaryRow('Citizen confirmation', basis),
+                        const Text(
+                          'Review the declared service responsibility before forwarding.',
+                        ),
+                      ],
                       if (LocationPicker.available && issue.location != null)
                         Align(
                           alignment: Alignment.centerLeft,

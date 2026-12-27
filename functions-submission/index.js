@@ -3,6 +3,7 @@ const { initializeApp } = require("firebase-admin/app");
 const { FieldValue, GeoPoint, getFirestore } = require("firebase-admin/firestore");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const { authorityFingerprint, containsPin, readApprovals, matchesApprovedScope } = require("./general_routing");
+const { assistedApprovals, assistedDirectoryEntry } = require("./assisted_routing");
 const app = initializeApp();
 const db = getFirestore();
 const { onObjectFinalized } = require("firebase-functions/v2/storage");
@@ -79,6 +80,7 @@ const routingStates = new Set([
 
 const pilotRef = db.doc("routingConfig/pilot");
 const generalRef = db.doc("routingConfig/general");
+const assistedRef = db.doc("routingConfig/assisted");
 const smokeId = "fyp-controlled-routing-smoke-v1";
 const smokeName = "TEST ONLY — FYP Controlled Inbox";
 const smokeTitle = "TEST ONLY — FYP routed streetlight smoke test";
@@ -146,7 +148,7 @@ function approvedAuthority(approval, record) {
     && Array.isArray(routing.coverage) && routing.coverage.some((area) => matchesApprovedScope(approval, area));
 }
 
-async function readRoutingReadiness(uid, request, build, supportsGeneral) {
+async function readRoutingReadiness(uid, request, build, supportsGeneral, supportsAssisted) {
   return db.runTransaction(async (transaction) => {
     const [profile, configDoc, smokeDoc] = await transaction.getAll(db.doc(`users/${uid}`), pilotRef, smokeConfigRef);
     requireActiveCitizen(profile, request);
@@ -166,17 +168,26 @@ async function readRoutingReadiness(uid, request, build, supportsGeneral) {
         }}]};
     }
     const pilot = activePilot(config, uid, build);
+    const unavailable = supportsGeneral ? {mode: "unavailable", authorities: []} : {authorities: []};
     let general;
+    let assisted;
     if (!pilot) {
       if (!supportsGeneral) return {authorities: []};
       general = (await transaction.get(generalRef)).data();
-      if (general?.enabled !== true) return {mode: "disabled", authorities: []};
+      if (general?.enabled !== true) {
+        general = null;
+        if (supportsAssisted && config?.enabled !== true && !smokeIsOpen(smoke, config)) {
+          assisted = (await transaction.get(assistedRef)).data();
+        }
+        if (assisted?.enabled !== true) return {mode: "disabled", authorities: []};
+      }
     }
-    const unavailable = supportsGeneral ? {mode: "unavailable", authorities: []} : {authorities: []};
     const approvals = general ? readApprovals(general, routingStates) : null;
     if (general && (!approvals || config?.enabled === true || smokeIsOpen(smoke, config))) return unavailable;
+    const assistedApproval = assisted ? assistedApprovals(assisted) : null;
+    if (assisted && !assistedApproval) return unavailable;
 
-    const ids = pilot ? [...new Set(config.authorityIds)] : [...approvals.keys()];
+    const ids = pilot ? [...new Set(config.authorityIds)] : [...(approvals ?? assistedApproval).keys()];
     const records = await transaction.getAll(...ids
       .map((id) => db.collection("authorities").doc(id)));
     const authorities = [];
@@ -184,13 +195,14 @@ async function readRoutingReadiness(uid, request, build, supportsGeneral) {
     for (const record of records) {
       if (record.id === smokeId || record.get("testOnly") === true) continue;
       const approval = approvals?.get(record.id);
+      const assistedEntry = assisted && assistedDirectoryEntry(record, assistedApproval.get(record.id));
       const routing = record.get("routing");
       const name = record.get("authorityName");
-      if ((general ? !approvedAuthority(approval, record) : !routingAvailable(record))
+      if ((assisted ? !assistedEntry : general ? !approvedAuthority(approval, record) : !routingAvailable(record))
           || typeof name !== "string" || !name.trim()
           || !eligibleEmail(routing, record.get("complaintEmail"))
           || !["primary", "escalation"].includes(routing.role)) continue;
-      const coverage = (Array.isArray(routing.coverage) ? routing.coverage : [])
+      const coverage = assistedEntry?.coverage ?? (Array.isArray(routing.coverage) ? routing.coverage : [])
         .filter((area) => general ? matchesApprovedScope(approval, area)
           : area?.status === "verified" && Array.isArray(area.stateCodes))
         .map((area) => ({
@@ -201,7 +213,7 @@ async function readRoutingReadiness(uid, request, build, supportsGeneral) {
         }))
         .filter((area) => area.stateCodes.length > 0);
       if (!coverage.length) continue;
-      const pairs = Object.entries(routing.serviceCategoryIds || {}).filter(([service, category]) =>
+      const pairs = assistedEntry?.pairs ?? Object.entries(routing.serviceCategoryIds || {}).filter(([service, category]) =>
         /^[A-Za-z0-9_-]{1,128}$/.test(service) && typeof category === "string"
         && /^[A-Za-z0-9_-]{1,128}$/.test(category) && !/^__.*__$/.test(category)
         && (!general || approval.serviceCodes.includes(service))
@@ -224,8 +236,8 @@ async function readRoutingReadiness(uid, request, build, supportsGeneral) {
       }}];
     });
     if (!result.some((authority) => authority.routing.role === "primary")) return unavailable;
-    return {...(supportsGeneral ? {mode: general ? "general" : "pilot"} : {}),
-      ...(general ? {revision: general.revision} : {}), authorities: result,
+    return {...(supportsGeneral ? {mode: assisted ? "assisted" : general ? "general" : "pilot"} : {}),
+      ...((general || assisted) ? {revision: (general ?? assisted).revision} : {}), authorities: result,
       categories: Object.fromEntries(categories.filter((category) => active.has(category.id))
         .map((category) => [category.id, category.get("categoryName") || category.id])),
     };
@@ -286,7 +298,7 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
   const uid = requireAuth(request);
   const data = request.data || {};
   if (data.action === "routingReadiness") {
-    return readRoutingReadiness(uid, request, data.routingBuild, data.routingProtocol === 2);
+    return readRoutingReadiness(uid, request, data.routingBuild, data.routingProtocol === 2, data.assistedProtocol === 1);
   }
   const requestId = requiredText(data.requestId, "submission ID", 36);
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
@@ -301,8 +313,16 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
   const routing = Object.hasOwn(data, "routing") ? readRouting(data.routing) : null;
   const generalRevision = Object.hasOwn(data, "generalRoutingRevision")
     ? documentId(data.generalRoutingRevision, "routing revision") : null;
+  const assistedRevision = Object.hasOwn(data, "assistedRoutingRevision")
+    ? documentId(data.assistedRoutingRevision, "assisted routing revision") : null;
   const issue = db.collection("issues").doc(requestId.toLowerCase());
   const controlled = authorityId === smokeId;
+  if (assistedRevision ? (!routing || !location || controlled || generalRevision ||
+      data.confirmedResponsibility !== true ||
+      ["recipientEmail", "emailEligible", "routingMethod", "routingAvailable"].some((key) => Object.hasOwn(data, key)))
+    : Object.hasOwn(data, "confirmedResponsibility")) {
+    throw new HttpsError("invalid-argument", "Confirm the location and service responsibility in the assisted form.");
+  }
   if (generalRevision && (!routing || controlled)) {
     throw new HttpsError("invalid-argument", "Choose a responsible authority using the current routing form.");
   }
@@ -335,7 +355,8 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
         throw new HttpsError("already-exists", "This report was already saved with a different routing selection.");
       }
       if ((existing.get("generalRoutingRevision") ?? null) !== generalRevision ||
-          (generalRevision && (!location || !location.isEqual(existing.get("location"))))) {
+          (existing.get("assistedRoutingRevision") ?? null) !== assistedRevision ||
+          ((generalRevision || assistedRevision) && (!location || !location.isEqual(existing.get("location"))))) {
         throw new HttpsError("already-exists", "Retry the same routing revision and location.");
       }
       if (controlled && (smoke.issueId !== issue.id || existing.get("testOnly") !== true ||
@@ -351,7 +372,8 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
       db.collection("categories").doc(categoryId),
     );
     const recipientEmail = controlled ? smokeRecipient(authority, smoke) : authority.get("complaintEmail");
-    const available = generalRevision || (routing ? routingAvailable(authority) : authority.get("isActive") === true);
+    const available = generalRevision || assistedRevision ||
+      (routing ? routingAvailable(authority) : authority.get("isActive") === true);
     if ((!controlled && (!available || authority.get("testOnly") === true)) || typeof recipientEmail !== "string"
         || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipientEmail)
         || category.get("isActive") !== true) {
@@ -365,7 +387,21 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
     } else {
       validateRouting(routing, authority, categoryId, recipientEmail);
     }
-    if (generalRevision) {
+    if (assistedRevision) {
+      const [assistedDoc, generalDoc, pilotDoc, smokeDoc] =
+        await transaction.getAll(assistedRef, generalRef, pilotRef, smokeConfigRef);
+      const config = assistedDoc.data();
+      const approval = config?.revision === assistedRevision ? assistedApprovals(config)?.get(authorityId) : null;
+      const entry = assistedDirectoryEntry(authority, approval);
+      const pilot = pilotDoc.data();
+      if (!entry || generalDoc.get("enabled") === true || pilot?.enabled === true ||
+          smokeIsOpen(smokeDoc.data(), pilot) ||
+          !entry.pairs.some(([service, category]) => service === routing.serviceCode && category === categoryId) ||
+          !entry.coverage.some((area) => area.stateCodes.includes(routing.stateCode) &&
+            area.districtCode === routing.districtCode && area.jurisdictionCode === routing.jurisdictionCode)) {
+        throw new HttpsError("failed-precondition", "This assisted selection is no longer available. Your draft is still open.");
+      }
+    } else if (generalRevision) {
       const [generalDoc, pilotDoc, smokeDoc] = await transaction.getAll(generalRef, pilotRef, smokeConfigRef);
       const general = generalDoc.data();
       const pilot = pilotDoc.data();
@@ -401,6 +437,9 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
       location,
       ...(routing ? { routing } : {}),
       ...(generalRevision ? { generalRoutingRevision: generalRevision } : {}),
+      ...(assistedRevision ? {
+        routingMethod: "assisted", assistedRoutingRevision: assistedRevision, confirmedResponsibility: true,
+      } : {}),
       status: "pending",
       moderationStatus: "pending_review",
       ...(controlled ? {testOnly: true} : {}),
@@ -417,7 +456,8 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
     });
     transaction.create(issue.collection("emailLogs").doc("attempt-1"), {
       recipientEmail,
-      deliveryStatus: controlled ? "held" : "queued",
+      deliveryStatus: controlled || assistedRevision ? "held" : "queued",
+      ...(assistedRevision ? {holdReason: "assisted_authority_review"} : {}),
       ...(controlled ? {testOnly: true, holdReason: "controlled_smoke_no_delivery"} : {}),
       attemptNo: 1,
       queuedAt: timestamp,
