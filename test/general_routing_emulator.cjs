@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { randomUUID } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const { createRequire } = require("node:module");
 const path = require("node:path");
 const { authorityFingerprint } = require("../functions-submission/general_routing");
@@ -224,12 +224,104 @@ async function main() {
     entry.routing.coverage = [{ stateCodes: [stateCode], districtCode: null, jurisdictionCode, status: "verified" }];
     return [id, entry];
   });
+  const projections = records.map(([id, entry]) => [id, {
+    authorityName: entry.authorityName, isActive: entry.isActive,
+    routing: {emailEligible: true, role: "primary"},
+  }]);
   await Promise.all(records.map(async ([id, entry]) => {
     await db.doc(`authorities/${id}`).set(entry);
-    await db.doc(`publicAuthorities/${id}`).set({authorityName: entry.authorityName, isActive: entry.isActive});
+    await db.doc(`publicAuthorities/${id}`).set(projections.find(([recordId]) => recordId === id)[1]);
   }));
   const approvals = Object.fromEntries(records.map(([id, entry]) => [id, authorityFingerprint(entry)]));
-  await assistedConfig.set({ enabled: true, revision: assistedRevision, authorityFingerprints: approvals });
+  await db.doc("categories/sanitation").set({isActive: true, categoryName: "Sanitation"});
+  const digestFields = ["authorityName", "isActive", "routingAvailable", "routingRequired",
+    "testOnly", "routing", "complaintEmail", "contactPhone"];
+  const inputs = [["authorities", records], ["publicAuthorities", projections]].flatMap(([collection, rows]) =>
+    rows.map(([id, document]) => ({path: `${collection}/${id}`,
+      fields: Object.fromEntries(digestFields.map((key) => [key, document[key] ?? null]))})));
+  function canonical(value) {
+    if (Array.isArray(value)) return `[${value.map(canonical).sort().join(",")}]`;
+    if (value !== null && typeof value === "object") {
+      return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
+    }
+    return JSON.stringify(value);
+  }
+  const restrictedRevision = "restricted-assisted-fixture-v1";
+  const restrictedBuild = "synthetic-assisted-android";
+  const prepare = {
+    operation: "prepareAssistedRouting", revision: restrictedRevision, previousRevision: null,
+    citizenUid: citizen.uid, build: restrictedBuild,
+    directoryDigest: createHash("sha256").update(canonical(inputs)).digest("hex"),
+  };
+  const open = {operation: "openRestrictedAssistedRouting", revision: restrictedRevision, minutes: 1};
+  const close = {operation: "disableAssistedRouting", revision: restrictedRevision};
+  const manage = (data, expected = 200, user = admin) => call("saveAuthority", user, data, expected);
+  const restricted = (user, routingBuild = restrictedBuild) =>
+    readiness(user, {assistedProtocol: 1, routingBuild});
+  await manage(prepare, 401, null);
+  await manage(prepare, 403, citizen);
+  await manage(prepare, 403, inactiveAdmin);
+  await manage({...prepare, enabled: true}, 400);
+  await manage({...prepare, directoryDigest: "a".repeat(64)}, 400);
+  await manage({...prepare, citizenUid: inactive.uid}, 400);
+  await manage(open, 400);
+  const [firstPreparation, repeatedPreparation] = await Promise.all([manage(prepare), manage(prepare)]);
+  assert.deepEqual(firstPreparation, repeatedPreparation);
+  assert.equal((await assistedConfig.get()).get("enabled"), false);
+  assert.equal((await restricted(citizen)).mode, "disabled");
+  await manage({...open, minutes: 21}, 400);
+  await manage({...open, access: "ordinary"}, 400);
+  await manage(open, 403, citizen);
+  await manage(open, 403, inactiveAdmin);
+  await db.doc("publicAuthorities/mbpp").update({authorityName:"Changed"});
+  await manage(open, 400);
+  await db.doc("publicAuthorities/mbpp").set(projections[1][1]);
+  const [firstOpen, repeatedOpen] = await Promise.all([manage(open), manage(open)]);
+  assert.deepEqual(firstOpen, repeatedOpen);
+  await manage({...open, minutes: 2}, 400);
+  assert.equal((await restricted(citizen)).authorities.length, 5);
+  assert.equal((await restricted(second)).mode, "disabled");
+  assert.equal((await restricted(citizen, "other-build")).mode, "disabled");
+  assert.equal((await readiness(citizen, {routingBuild: restrictedBuild})).mode, "disabled");
+  for (const user of [citizen, admin]) {
+    const response = await fetch(`${root}/routingConfig/assisted?updateMask.fieldPaths=access`, {
+      method:"PATCH", headers:{...user.headers, "content-type":"application/json"},
+      body: JSON.stringify({fields:{access:{stringValue:"ordinary"}}}),
+    });
+    assert.equal(response.status, 403);
+  }
+  const restrictedRequest = {...draft, requestId: randomUUID(), authorityId: "sepang",
+    generalRoutingRevision: undefined, assistedRoutingRevision: restrictedRevision, confirmedResponsibility: true,
+    routingBuild: restrictedBuild, routing: {...selection, districtCode: null, jurisdictionCode: "mps-sepang"}};
+  await call("submitIssue", citizen, restrictedRequest, 400);
+  await call("submitIssue", citizen, {...restrictedRequest, assistedRoutingRevision: undefined, confirmedResponsibility: undefined}, 400);
+  await call("submitIssue", second, restrictedRequest, 400);
+  const blockedReport = db.doc(`issues/${restrictedRequest.requestId}`);
+  assert.equal((await blockedReport.get()).exists, false);
+  assert.equal((await blockedReport.collection("emailLogs").get()).size, 0);
+  assert.equal((await blockedReport.collection("attachments").get()).size, 0);
+  const openAudit = db.doc(`adminLogs/${firstOpen.auditId}`);
+  const timestamps = local("firebase-admin/firestore").Timestamp;
+  const past = timestamps.fromMillis(Date.now() - 1000);
+  await assistedConfig.update({expiresAt: past});
+  await openAudit.update({expiresAt: past, openedAt: timestamps.fromMillis(past.toMillis()-60000)});
+  assert.equal((await restricted(citizen)).mode, "disabled");
+  await assistedConfig.update({access:"ordinary"});
+  assert.equal((await restricted(citizen)).mode, "disabled");
+  await call("submitIssue", citizen, restrictedRequest, 400);
+  const [firstClose, repeatedClose] = await Promise.all([manage(close), manage(close)]);
+  assert.deepEqual(firstClose, repeatedClose);
+  assert.equal((await assistedConfig.get()).get("enabled"), false);
+  await manage(open, 400);
+  assert.equal((await db.doc(`adminLogs/${firstPreparation.auditId}`).get()).exists, true);
+  assert.equal((await openAudit.get()).exists, true);
+  console.log("Restricted assisted lifecycle passed: audited preparation, account/build isolation, expiry, no submission writes, tamper denial and rollback.");
+
+  await assistedConfig.set({ enabled: true, access: "ordinary", revision: assistedRevision, authorityFingerprints: approvals });
+  await db.doc(`adminLogs/assisted_routing_activate_${assistedRevision}`).set({
+    actionType: "activate_assisted_routing", targetType: "routingConfig", targetId: "assisted",
+    revision: assistedRevision, authorityFingerprints: approvals,
+  });
   const readAssisted = (user, status) => readiness(user, {assistedProtocol: 1}, status);
   assert.equal((await readiness(citizen)).mode, "disabled");
   await readAssisted(null, 401);
@@ -304,7 +396,7 @@ async function main() {
   const [first, repeated] = await Promise.all([disable(admin), disable(admin)]);
   assert.deepEqual(first, repeated);
   assert.equal((await db.doc(`adminLogs/${first.auditId}`).get()).get("actionType"), "disable_assisted_routing");
-  assert.equal((await db.collection("adminLogs").where("targetId", "==", "assisted").get()).size, 1);
+  assert.equal((await db.collection("adminLogs").where("targetId", "==", "assisted").get()).size, 5);
   assert.equal((await assistedConfig.get()).get("enabled"), false);
   assert.equal((await readAssisted(citizen)).mode, "disabled");
   await assistedSubmit(issueFor(cases[0]), 400);

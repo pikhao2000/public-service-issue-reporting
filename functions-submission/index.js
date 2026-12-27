@@ -3,7 +3,8 @@ const { initializeApp } = require("firebase-admin/app");
 const { FieldValue, GeoPoint, getFirestore } = require("firebase-admin/firestore");
 const { HttpsError, onCall } = require("firebase-functions/v2/https");
 const { authorityFingerprint, containsPin, readApprovals, matchesApprovedScope } = require("./general_routing");
-const { assistedApprovals, assistedDirectoryEntry } = require("./assisted_routing");
+const { assistedApprovals, assistedDirectoryEntry, matchesAssistedAudit,
+  restrictedAssistedMatches } = require("./assisted_routing");
 const app = initializeApp();
 const db = getFirestore();
 const { onObjectFinalized } = require("firebase-functions/v2/storage");
@@ -81,6 +82,7 @@ const routingStates = new Set([
 const pilotRef = db.doc("routingConfig/pilot");
 const generalRef = db.doc("routingConfig/general");
 const assistedRef = db.doc("routingConfig/assisted");
+const assistedAudit = (step, revision) => db.doc(`adminLogs/assisted_routing_${step}_${revision}`);
 const smokeId = "fyp-controlled-routing-smoke-v1";
 const smokeName = "TEST ONLY — FYP Controlled Inbox";
 const smokeTitle = "TEST ONLY — FYP routed streetlight smoke test";
@@ -186,6 +188,13 @@ async function readRoutingReadiness(uid, request, build, supportsGeneral, suppor
     if (general && (!approvals || config?.enabled === true || smokeIsOpen(smoke, config))) return unavailable;
     const assistedApproval = assisted ? assistedApprovals(assisted) : null;
     if (assisted && !assistedApproval) return unavailable;
+    if (assisted) {
+      const allowed = assisted.access === "restricted" && assisted.citizenUid === uid && assisted.build === build
+        ? restrictedAssistedMatches(assisted, await transaction.get(assistedAudit("open", assisted.revision)), uid, build)
+        : assisted.access === "ordinary" &&
+          matchesAssistedAudit(assisted, await transaction.get(assistedAudit("activate", assisted.revision)), "activate_assisted_routing");
+      if (!allowed) return {mode: "disabled", authorities: []};
+    }
 
     const ids = pilot ? [...new Set(config.authorityIds)] : [...(approvals ?? assistedApproval).keys()];
     const records = await transaction.getAll(...ids
@@ -367,6 +376,15 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
       return;
     }
 
+    let assistedConfig;
+    if (assistedRevision) {
+      assistedConfig = (await transaction.get(assistedRef)).data();
+      if (assistedConfig?.access !== "ordinary" || assistedConfig.revision !== assistedRevision ||
+          !matchesAssistedAudit(assistedConfig, await transaction.get(assistedAudit("activate", assistedRevision)),
+            "activate_assisted_routing")) {
+        throw new HttpsError("failed-precondition", "Assisted submissions are unavailable. Your draft is still open.");
+      }
+    }
     const [authority, category] = await transaction.getAll(
       db.collection("authorities").doc(authorityId),
       db.collection("categories").doc(categoryId),
@@ -388,10 +406,9 @@ exports.submitIssue = onCall({minInstances: 0, maxInstances: 1}, async (request)
       validateRouting(routing, authority, categoryId, recipientEmail);
     }
     if (assistedRevision) {
-      const [assistedDoc, generalDoc, pilotDoc, smokeDoc] =
-        await transaction.getAll(assistedRef, generalRef, pilotRef, smokeConfigRef);
-      const config = assistedDoc.data();
-      const approval = config?.revision === assistedRevision ? assistedApprovals(config)?.get(authorityId) : null;
+      const [generalDoc, pilotDoc, smokeDoc] =
+        await transaction.getAll(generalRef, pilotRef, smokeConfigRef);
+      const approval = assistedApprovals(assistedConfig)?.get(authorityId);
       const entry = assistedDirectoryEntry(authority, approval);
       const pilot = pilotDoc.data();
       if (!entry || generalDoc.get("enabled") === true || pilot?.enabled === true ||

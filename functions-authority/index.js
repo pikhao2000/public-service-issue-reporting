@@ -588,6 +588,131 @@ async function importAuthority({uid, id, data, directory, routing, complaintEmai
   });
 }
 
+const assistedIds = ["sepang", "mbpp", "tnb", "unifi", "sada"];
+const assistedConfigRef = db.doc("routingConfig/assisted");
+const assistedAuditRef = (step, revision) => db.doc(`adminLogs/assisted_routing_${step}_${revision}`);
+const assistedSnapshotFields = ["authorityName", "isActive", "routingAvailable", "routingRequired",
+  "testOnly", "routing", "complaintEmail", "contactPhone"];
+
+// Use the same order-preserving fingerprint as the submission package.
+function assistedFingerprint({authorityName, isActive, complaintEmail, routing}) {
+  function canonical(value) {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value !== null && typeof value === "object") {
+      return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
+    }
+    return value;
+  }
+  return createHash("sha256").update(JSON.stringify(canonical({authorityName, isActive, complaintEmail, routing}))).digest("hex");
+}
+
+async function assistedSnapshot(transaction, scope) {
+  const [profile, pilot, general, smoke, infrastructure, sanitation, ...records] = await transaction.getAll(
+    db.doc(`users/${scope.citizenUid}`), pilotConfigRef, db.doc("routingConfig/general"), smokeConfigRef,
+    db.doc("categories/infrastructure"), db.doc("categories/sanitation"),
+    ...assistedIds.flatMap((id) => [db.doc(`authorities/${id}`), db.doc(`publicAuthorities/${id}`)]));
+  if (profile.get("role") !== "citizen" || profile.get("accountStatus") !== "active" ||
+      [pilot, general, smoke].some((config) => config.get("enabled") === true) ||
+      [infrastructure, sanitation].some((category) => category.get("isActive") !== true) ||
+      records.some((record) => !record.exists) ||
+      directoryDigest(records.map((record) => ({
+        path: record.ref.path,
+        fields: Object.fromEntries(assistedSnapshotFields.map((key) => [key, record.get(key) ?? null])),
+      }))) !== scope.directoryDigest) {
+    throw new HttpsError("failed-precondition", "Assisted routing prerequisites or the reviewed directory snapshot changed.");
+  }
+  const citizen = await getAuth().getUser(scope.citizenUid).catch((error) => {
+    if (error.code === "auth/user-not-found") return null;
+    throw error;
+  });
+  if (!citizen || citizen.disabled || citizen.customClaims?.admin === true) {
+    throw new HttpsError("failed-precondition", "An enabled Citizen account is required.");
+  }
+  return Object.fromEntries(assistedIds.map((id, index) => {
+    const privateRecord = records[index * 2];
+    const publicRecord = records[index * 2 + 1];
+    const email = privateRecord.get("complaintEmail");
+    if ([privateRecord, publicRecord].some((record) =>
+      record.get("isActive") !== (id === "sepang") || record.get("routingAvailable") === true ||
+      record.get("routingRequired") === true || record.get("testOnly") === true ||
+      record.get("routing.emailEligible") !== true || record.get("routing.role") !== "primary") ||
+      typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+      /(?:\.invalid|\.test|\.example|@example\.(?:com|net|org))$/i.test(email) ||
+      privateRecord.get("routing.emailVerificationStatus") !== "verified" ||
+      !String(privateRecord.get("routing.verificationSource") ?? "").startsWith("https://") ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(privateRecord.get("routing.lastVerified")) ||
+      ["complaintEmail", "contactPhone", "routing.complaintEmail", "routing.verificationSource"].some(
+        (key) => publicRecord.get(key) !== undefined)) {
+      throw new HttpsError("failed-precondition", "A reviewed authority or its public projection is no longer eligible.");
+    }
+    return [id, assistedFingerprint(privateRecord.data())];
+  }));
+}
+
+async function changeAssistedRouting(uid, data, preparing) {
+  const revision = documentId(data.revision, "routing revision");
+  if (preparing) {
+    if (!hasExactKeys(data, ["operation", "revision", "previousRevision", "citizenUid", "build", "directoryDigest"]) ||
+        typeof data.directoryDigest !== "string" || !/^[a-f0-9]{64}$/.test(data.directoryDigest)) {
+      throw new HttpsError("invalid-argument", "Supply only the reviewed assisted configuration.");
+    }
+    documentId(data.citizenUid, "Citizen UID");
+    documentId(data.build, "Android build");
+    if (data.previousRevision !== null) documentId(data.previousRevision, "previous revision");
+  } else if (!hasExactKeys(data, ["operation", "revision", "minutes"]) ||
+      !Number.isInteger(data.minutes) || data.minutes < 1 || data.minutes > 20) {
+    throw new HttpsError("invalid-argument", "Choose a restricted window from 1 to 20 minutes.");
+  }
+  return db.runTransaction(async (transaction) => {
+    const [admin, current, prepared, opened, closed] = await transaction.getAll(db.doc(`users/${uid}`),
+      assistedConfigRef, ...["prepare", "open", "disable"].map((step) => assistedAuditRef(step, revision)));
+    checkAdminProfile(admin);
+    const event = {targetType: "routingConfig", targetId: "assisted", revision};
+    const previousRevision = current.get("revision") ?? null;
+    const prepareEvent = { ...event, actionType: "prepare_assisted_routing" };
+    const conflict = () => new HttpsError("failed-precondition", "Assisted routing revision or audit conflict.");
+    if (preparing) {
+      const scope = {citizenUid: data.citizenUid, build: data.build, directoryDigest: data.directoryDigest};
+      const fields = {...prepareEvent, ...scope, previousRevision: data.previousRevision};
+      if (previousRevision === revision && verifiedAudit(prepared, fields) &&
+          current.get("access") === "restricted" &&
+          Object.entries(scope).every(([key, value]) => current.get(key) === value)) {
+        return {revision, enabled: current.get("enabled"), auditId: prepared.id};
+      }
+      if (previousRevision !== data.previousRevision || previousRevision === revision ||
+          [prepared, opened, closed].some((audit) => audit.exists) ||
+          (current.exists && (current.get("enabled") !== false || !verifiedAudit(
+            await transaction.get(assistedAuditRef("disable", previousRevision)),
+            {targetType: "routingConfig", targetId: "assisted", revision: previousRevision, actionType: "disable_assisted_routing"})))) {
+        throw conflict();
+      }
+      const authorityFingerprints = await assistedSnapshot(transaction, scope);
+      transaction.set(assistedConfigRef, {...scope, authorityFingerprints, revision, access: "restricted", enabled: false});
+      writeAudit(transaction, prepared.ref, {...fields, authorityFingerprints}, uid);
+      return {revision, enabled: false, auditId: prepared.id};
+    }
+
+    const scope = {citizenUid: current.get("citizenUid"), build: current.get("build"), directoryDigest: current.get("directoryDigest")};
+    const authorityFingerprints = current.get("authorityFingerprints");
+    if (previousRevision !== revision || current.get("access") !== "restricted" || closed.exists ||
+        !verifiedAudit(prepared, {...prepareEvent, ...scope}) || !authorityFingerprints ||
+        !sameDirectoryData(authorityFingerprints, prepared.get("authorityFingerprints"))) throw conflict();
+    const fields = {...event, actionType: "open_restricted_assisted_routing", ...scope, minutes: data.minutes};
+    if (current.get("enabled") === true) {
+      if (!verifiedAudit(opened, fields) || !sameDirectoryData(authorityFingerprints, opened.get("authorityFingerprints")) ||
+          !current.get("expiresAt")?.isEqual(opened.get("expiresAt"))) throw conflict();
+      return {revision, enabled: true, expiresAt: opened.get("expiresAt").toMillis(), auditId: opened.id};
+    }
+    if (current.get("enabled") !== false || opened.exists ||
+        !sameDirectoryData(authorityFingerprints, await assistedSnapshot(transaction, scope))) throw conflict();
+    const openedAt = Timestamp.now();
+    const expiresAt = Timestamp.fromMillis(openedAt.toMillis() + data.minutes * 60 * 1000);
+    transaction.update(assistedConfigRef, {enabled: true, expiresAt});
+    writeAudit(transaction, opened.ref, {...fields, authorityFingerprints, openedAt, expiresAt}, uid);
+    return {revision, enabled: true, expiresAt: expiresAt.toMillis(), auditId: opened.id};
+  });
+}
+
 async function disableRouting(uid, data, target) {
   const revision = documentId(data.revision, "routing revision");
   if (Object.keys(data).some((key) => key !== "operation" && key !== "revision")) {
@@ -606,7 +731,9 @@ async function disableRouting(uid, data, target) {
         Object.entries(event).every(([key, value]) => audit.get(key) === value)) {
       return {revision, auditId: auditRef.id};
     }
-    if (config.get("enabled") !== true || audit.exists) {
+    const mayClosePreparedAssisted = target === "assisted" && config.get("access") === "restricted" &&
+      config.get("enabled") === false;
+    if ((!mayClosePreparedAssisted && config.get("enabled") !== true) || audit.exists) {
       throw new HttpsError("failed-precondition", "Routing is disabled or its rollback audit conflicts.");
     }
     transaction.update(configRef, {enabled: false});
@@ -620,6 +747,8 @@ exports.saveAuthority = onCall({minInstances: 0, maxInstances: 1}, async (reques
   const data = request.data || {};
   if (data.operation === "disableGeneralRouting") return disableRouting(uid, data, "general");
   if (data.operation === "disableAssistedRouting") return disableRouting(uid, data, "assisted");
+  if (data.operation === "prepareAssistedRouting") return changeAssistedRouting(uid, data, true);
+  if (data.operation === "openRestrictedAssistedRouting") return changeAssistedRouting(uid, data, false);
   const smokeStep = smokeOperations.get(data.operation);
   if (smokeStep) return changeControlledSmoke(uid, data, smokeStep);
   if (data.operation === "enrichSepangRouting") return enrichSepang(uid, data);

@@ -50,4 +50,24 @@ function assistedDirectoryEntry(record, approvedFingerprint) {
   return coverage.length && pairs.length ? {coverage, pairs} : null;
 }
 
-module.exports = {assistedApprovals, assistedDirectoryEntry};
+function matchesAssistedAudit(config, audit, action) {
+  const approvals = assistedApprovals(config);
+  const captured = audit.get("authorityFingerprints");
+  return approvals && audit.get("actionType") === action &&
+    audit.get("targetType") === "routingConfig" && audit.get("targetId") === "assisted" &&
+    audit.get("revision") === config.revision && captured &&
+    Object.keys(captured).length === approvals.size &&
+    [...approvals].every(([id, fingerprint]) => captured[id] === fingerprint);
+}
+
+function restrictedAssistedMatches(config, audit, uid, build) {
+  const expiry = config.expiresAt?.toMillis?.();
+  const opened = audit.get("openedAt")?.toMillis?.();
+  return matchesAssistedAudit(config, audit, "open_restricted_assisted_routing") &&
+    typeof build === "string" && config.citizenUid === uid && config.build === build &&
+    audit.get("citizenUid") === uid && audit.get("build") === build &&
+    audit.get("expiresAt")?.toMillis?.() === expiry && opened <= Date.now() &&
+    expiry > Date.now() && expiry - opened <= 20 * 60 * 1000;
+}
+
+module.exports = {assistedApprovals, assistedDirectoryEntry, matchesAssistedAudit, restrictedAssistedMatches};
