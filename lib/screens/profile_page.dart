@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../models/issue.dart';
 import '../services/firebase_backend.dart';
@@ -22,6 +25,10 @@ class ProfilePage extends StatefulWidget {
 }
 
 class _ProfilePageState extends State<ProfilePage> {
+  static const _releaseChannel = MethodChannel(
+    'com.example.issue_report/release',
+  );
+  late final _installedRelease = _readInstalledRelease();
   late final _user = widget.backend?.auth.currentUser;
   late final _profileRef = _user == null
       ? null
@@ -33,6 +40,57 @@ class _ProfilePageState extends State<ProfilePage> {
   bool _signingOut = false;
 
   bool _openingEditor = false;
+  bool _checkingUpdate = false;
+
+  Future<({String label, bool testerUpdates})?> _readInstalledRelease() async {
+    try {
+      final release = await _releaseChannel.invokeMapMethod<String, Object?>(
+        'installedRelease',
+      );
+      final version = _nonEmpty(release?['version']);
+      final build = release?['build'];
+      if (version == null || build is! int) return null;
+      return (
+        label: 'Version $version ($build)',
+        testerUpdates:
+            release?['testerUpdates'] == true &&
+            !const bool.fromEnvironment('LOCAL_FIREBASE'),
+      );
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<void> _checkForTesterUpdate() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    String? message;
+    try {
+      final status = await _releaseChannel
+          .invokeMethod<String>('checkForTesterUpdate')
+          .timeout(const Duration(seconds: 30));
+      message = switch (status) {
+        'finished' || 'cancelled' => null,
+        'busy' => 'An update check is already in progress.',
+        _ => 'Could not check for updates. Try again when connected.',
+      };
+    } on TimeoutException {
+      message = 'The update check is taking longer than expected.';
+    } on PlatformException {
+      message = 'Could not check for updates. Try again when connected.';
+    } on MissingPluginException {
+      message = 'Update checks are unavailable in this build.';
+    } finally {
+      if (mounted) setState(() => _checkingUpdate = false);
+    }
+    if (mounted && message != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
 
   Future<void> _editProfile() async {
     if (_user == null || _openingEditor) return;
@@ -294,6 +352,35 @@ class _ProfilePageState extends State<ProfilePage> {
                   : _logout,
               icon: const Icon(Icons.logout),
               label: Text(_signingOut ? 'Signing out…' : 'Logout'),
+            ),
+            FutureBuilder(
+              future: _installedRelease,
+              builder: (context, snapshot) {
+                final release = snapshot.data;
+                if (release == null) return const SizedBox.shrink();
+                return Column(
+                  children: [
+                    const SizedBox(height: 8),
+                    Text(
+                      release.label,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    if (release.testerUpdates)
+                      TextButton(
+                        onPressed: _checkingUpdate
+                            ? null
+                            : _checkForTesterUpdate,
+                        child: Text(
+                          _checkingUpdate
+                              ? 'Checking for updates…'
+                              : 'Check for tester updates',
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
           ],
         ),

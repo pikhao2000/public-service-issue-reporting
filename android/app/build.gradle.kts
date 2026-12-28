@@ -1,4 +1,5 @@
 import java.util.Base64
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -6,6 +7,18 @@ plugins {
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+val releaseSigningProperties = Properties()
+val releaseSigningFile = rootProject.file("key.properties")
+if (releaseSigningFile.isFile) {
+    releaseSigningFile.inputStream().use { releaseSigningProperties.load(it) }
+}
+
+val dartDefines = providers.gradleProperty("dart-defines").orNull.orEmpty()
+    .split(",")
+    .filter { it.isNotEmpty() }
+    .map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
+val testerUpdatesEnabled = "FYP_TESTER_UPDATES=true" in dartDefines
 
 android {
     namespace = "com.example.issue_report"
@@ -27,9 +40,7 @@ android {
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = maxOf(24, flutter.minSdkVersion)
-        val mapsKey = providers.gradleProperty("dart-defines").orNull.orEmpty()
-            .split(",").filter { it.isNotEmpty() }
-            .map { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }
+        val mapsKey = dartDefines
             .firstOrNull { it.startsWith("GOOGLE_MAPS_ANDROID_API_KEY=") }
             ?.substringAfter("=")
         manifestPlaceholders["mapsApiKey"] = mapsKey.orEmpty()
@@ -38,12 +49,30 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            storeFile = releaseSigningProperties.getProperty("storeFile")?.let { rootProject.file(it) }
+            keyAlias = releaseSigningProperties.getProperty("keyAlias")
+            storePassword = providers.environmentVariable("FYP_ANDROID_STORE_PASSWORD").orNull
+            keyPassword = providers.environmentVariable("FYP_ANDROID_KEY_PASSWORD").orNull
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
+    }
+}
+
+kotlin.sourceSets.named("main") {
+    kotlin.srcDir(if (testerUpdatesEnabled) "src/testerUpdates/kotlin" else "src/noTesterUpdates/kotlin")
+}
+
+dependencies {
+    if (testerUpdatesEnabled) {
+        implementation("com.google.firebase:firebase-appdistribution-api:16.0.0-beta21")
+        implementation("com.google.firebase:firebase-appdistribution:16.0.0-beta21")
     }
 }
 
