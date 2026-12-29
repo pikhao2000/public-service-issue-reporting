@@ -44,6 +44,8 @@ class ReportIssuePage extends StatefulWidget {
 }
 
 class _ReportIssuePageState extends State<ReportIssuePage> {
+  // Match the callable's ECMAScript trim before counting UTF-16 code units.
+  static final _titleEdgeWhitespace = RegExp(r'^\s+|\s+$');
   final _formKey = GlobalKey<FormState>();
   String _title = '';
   String _category = '';
@@ -717,9 +719,12 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
     ValueChanged<String> save, {
     int lines = 1,
     int? maxLength,
+    String Function(String)? normalize,
     TextEditingController? controller,
     ValueChanged<String>? onChanged,
   }) {
+    String normalized(String value) => normalize?.call(value) ?? value.trim();
+
     return TextFormField(
       controller: controller,
       onChanged: onChanged,
@@ -735,14 +740,15 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
           ? TextInputAction.next
           : TextInputAction.newline,
       validator: (value) {
-        final text = (value ?? '').trim();
+        final text = normalized(value ?? '');
         if (text.isEmpty) return error;
         if (maxLength != null && text.length > maxLength) {
-          return 'Use $maxLength characters or fewer for the title.';
+          return 'Use $maxLength characters or fewer for the title. '
+              'Some emojis count as more than one.';
         }
         return null;
       },
-      onSaved: (value) => save(value!.trim()),
+      onSaved: (value) => save(normalized(value!)),
     );
   }
 
@@ -1123,6 +1129,8 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
                     (value) => _title = value,
                     controller: _titleInput,
                     maxLength: 120,
+                    normalize: (value) =>
+                        value.replaceAll(_titleEdgeWhitespace, ''),
                   ),
                   const SizedBox(height: 16),
                   _select(

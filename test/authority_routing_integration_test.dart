@@ -714,7 +714,7 @@ void main() {
     await choose(tester, 'Municipal Council', sepang.name);
     final fields = find.byType(TextFormField);
     await tester.enterText(fields.last, 'Synthetic location');
-    await tester.enterText(fields.first, 'x' * 121);
+    await tester.enterText(fields.first, '💡' * 61);
     FocusManager.instance.primaryFocus?.unfocus();
     tester.view.physicalSize = const Size(390, 700);
     await tester.pumpAndSettle();
@@ -730,7 +730,10 @@ void main() {
     await submit();
     expect(attempts, isEmpty);
     expect(
-      find.text('Use 120 characters or fewer for the title.'),
+      find.text(
+        'Use 120 characters or fewer for the title. '
+        'Some emojis count as more than one.',
+      ),
       findsOneWidget,
     );
     await tester.enterText(fields.first, ' ');
@@ -738,7 +741,8 @@ void main() {
     await submit();
     expect(attempts, isEmpty);
     expect(find.text('Enter an issue title.'), findsOneWidget);
-    await tester.enterText(fields.first, '  Broken light  ');
+    const title = '路灯 rosak — விளக்கு 42! 💡';
+    await tester.enterText(fields.first, '  $title  ');
     FocusManager.instance.primaryFocus?.unfocus();
     await submit();
     expect(attempts, hasLength(1));
@@ -747,7 +751,7 @@ void main() {
     await submit();
     expect(attempts, hasLength(2));
     for (final issue in attempts) {
-      expect(issue.title, 'Broken light');
+      expect(issue.title, title);
       expect(issue.routing, isNull);
       expect(issue.council, 'sepang');
       expect(issue.category, 'sanitation');
@@ -759,6 +763,35 @@ void main() {
       attempts[1].attachments.single,
       same(attempts[0].attachments.single),
     );
+  });
+
+  testWidgets('report titles accept short and multilingual free text', (
+    tester,
+  ) async {
+    await openReport(tester, legacy: true);
+    final validate = tester
+        .widget<TextFormField>(find.byType(TextFormField).first)
+        .validator!;
+    for (final title in [
+      'Broken light',
+      'Lampu jalan rosak',
+      '路灯坏了',
+      'தெருவிளக்கு பழுதடைந்தது',
+      '路灯 rosak — விளக்கு 42! 💡',
+      'x',
+      '42?!',
+      '💡',
+      'x' * 120,
+      '💡' * 60,
+      '\uFEFFNaN\u3000',
+    ]) {
+      expect(validate(title), isNull, reason: title);
+    }
+    for (final blank in [null, '', ' \t', '\uFEFF\u3000']) {
+      expect(validate(blank), 'Enter an issue title.');
+    }
+    expect(validate('x' * 121), contains('120 characters'));
+    expect(validate('💡' * 61), contains('Some emojis count as more than one'));
   });
 
   test(

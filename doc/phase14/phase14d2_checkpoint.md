@@ -42,3 +42,21 @@ Proposed Firebase selector for the three reviewed callables:
 ```powershell
 firebase deploy --only functions:citizen-comments --project fypdemo-7745f
 ```
+
+## Controlled tester rollout
+
+- Live preflight found seven existing active functions. No comment callable was deployed. The active Firestore ruleset is `71fb3547-429a-49dc-b30d-fdd83af98424`. Its retrieved source matches the pre-comments baseline after line-ending normalization. The tested candidate changes only the read rule under `issues/{issueId}/comments/{commentId}`. A private local rollback copy is under `build/phase14d2-rollout/firestore-live-baseline.rules`.
+- The only exports are `addIssueComment`, `deleteIssueComment` and `moderateComment`. Each uses Gen 2, Node.js 22, `us-central1`, zero minimum instances, one maximum instance, concurrency one, a 30-second timeout and default CPU and memory. Locked dependencies are Firebase Admin 13.10.0 and Firebase Functions 6.6.0. No secrets or external provider dependencies are declared.
+- The default Gen 2 compute identity is already used by the submission callable and has an existing project Editor binding. The comment handlers need Firestore entity reads, updates and creates for their transactions and moderation audit. No expanded runtime access is proposed. The installed Firebase CLI automatically applies service-level `roles/run.invoker` for `allUsers` when it creates each of the three callable services. Deployment is held for explicit approval of these three bindings. Firebase Auth and app authorization still gate comment operations.
+- After approval, verify the three live revisions and service IAM, then publish only Firestore rules using `firebase deploy --only firestore:rules --project fypdemo-7745f`. Independently compare the active rules source with the reviewed candidate. Reconfirm the seven existing functions and Storage rules. Do not submit production comments to verify deployment.
+- App Distribution lists codes 4 and 5. The existing private `fyp-testers` group has four testers, two releases and no invitation links reported. The next candidate is `1.0.5+6`, using the permanent Android signer, existing application ID, production Firebase configuration, compatible routing identifier and tester-only update SDK. It includes the Phase 14D.1 form-state fix and reviewed free-text follow-up.
+- Distribution is gated on the verified signed candidate and independently confirmed production backend and rules. Reconcile the release list before any upload or repeat operation.
+
+### Physical-device acceptance
+
+1. Install the update from the private tester group over the existing APK. Check the Profile version and confirm the current login session persists.
+2. Open an existing eligible public report and tap the comment icon or count. Confirm the issue details, public count, scroll, keyboard and composer. Use only a separately authorized fixture and synthetic test accounts for the write steps below.
+3. As Citizen A, submit one short synthetic multilingual comment. Confirm it appears as Awaiting review for A and is absent for Citizen B. The public count should stay the same.
+4. As an authorized Admin, approve the fixture comment using the existing moderation panel. Confirm it appears for B and that the public count increases by one on Home, Issue Details and Comments.
+5. As Citizen A, cancel deletion once and confirm the comment remains. Then confirm deletion and verify both Citizens lose access to the comment and the public count returns to the baseline. Citizen B should never see a deletion menu for A's comment.
+6. Verify existing report form title guidance and draft retention without submitting a production complaint.
