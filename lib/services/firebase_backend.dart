@@ -5,6 +5,7 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/foundation.dart';
 import '../models/issue.dart';
+import '../models/issue_comment.dart';
 import '../models/authority_option.dart';
 import '../models/routing_boundary.dart';
 
@@ -285,27 +286,115 @@ class FirebaseBackend {
           ),
         );
       }
-      return docs.map((doc) {
-        final d = doc.data();
-        final point = d['location'] as GeoPoint?;
-        return Issue(
-          id: doc.id,
-          createdAt: (d['createdAt'] as Timestamp?)?.toDate(),
-          title: d['title'],
-          area: d['address'],
-          category: d['categoryName'] ?? d['categoryId'],
-          council: d['authorityName'] ?? d['authorityId'],
-          description: d['description'],
-          votes: d['voteCount'] ?? 0,
-          comments: d['commentCount'] ?? 0,
-          pin: point == null
-              ? null
-              : (latitude: point.latitude, longitude: point.longitude),
-          status: IssueStatus.values.byName(
-            d['status'] == 'in_progress' ? 'inProgress' : d['status'],
+      return docs.map(_issueFromDocument).toList();
+    });
+  }
+
+  Issue _issueFromDocument(DocumentSnapshot<Map<String, dynamic>> doc) {
+    final d = doc.data()!;
+    final point = d['location'] as GeoPoint?;
+    return Issue(
+      id: doc.id,
+      createdAt: (d['createdAt'] as Timestamp?)?.toDate(),
+      title: d['title'],
+      area: d['address'],
+      category: d['categoryName'] ?? d['categoryId'],
+      council: d['authorityName'] ?? d['authorityId'],
+      description: d['description'],
+      votes: d['voteCount'] ?? 0,
+      comments: d['commentCount'] ?? 0,
+      pin: point == null
+          ? null
+          : (latitude: point.latitude, longitude: point.longitude),
+      status: IssueStatus.values.byName(
+        d['status'] == 'in_progress' ? 'inProgress' : d['status'],
+      ),
+    );
+  }
+
+  String? get commentUserId => auth.currentUser?.uid;
+
+  Stream<bool> watchCommentAccess(String uid) => _db
+      .collection('users')
+      .doc(uid)
+      .snapshots(includeMetadataChanges: true)
+      .map((snapshot) {
+        _requireCurrentSnapshot(snapshot.metadata);
+        final profile = snapshot.data();
+        return commentUserId == uid &&
+            profile?['role'] == 'citizen' &&
+            profile?['accountStatus'] == 'active';
+      });
+
+  Stream<Issue?> watchCommentIssue(String issueId) => _db
+      .collection('issues')
+      .doc(issueId)
+      .snapshots(includeMetadataChanges: true)
+      .map((snapshot) {
+        _requireCurrentSnapshot(snapshot.metadata);
+        final data = snapshot.data();
+        if (data == null ||
+            !['visible', 'approved'].contains(data['moderationStatus']) ||
+            !['verified', 'in_progress', 'resolved'].contains(data['status']) ||
+            data['testOnly'] == true) {
+          return null;
+        }
+        return _issueFromDocument(snapshot);
+      });
+
+  void _requireCurrentSnapshot(SnapshotMetadata metadata) {
+    if (metadata.isFromCache) {
+      throw FirebaseException(plugin: 'cloud_firestore', code: 'unavailable');
+    }
+  }
+
+  CollectionReference<Map<String, dynamic>> _comments(String issueId) =>
+      _db.collection('issues').doc(issueId).collection('comments');
+
+  Stream<List<IssueComment>> watchComments(
+    String issueId, {
+    String? pendingBy,
+  }) {
+    final collection = _comments(issueId);
+    final query = pendingBy == null
+        ? collection.where('moderationStatus', whereIn: ['visible', 'approved'])
+        : collection
+              .where('moderationStatus', isEqualTo: 'pending_review')
+              .where('userId', isEqualTo: pendingBy);
+    return query.snapshots(includeMetadataChanges: true).map((snapshot) {
+      _requireCurrentSnapshot(snapshot.metadata);
+      return [
+        for (final doc in snapshot.docs)
+          IssueComment(
+            id: doc.id,
+            authorId: doc.data()['userId'] as String,
+            authorName: doc.data()['authorName'] as String? ?? 'Citizen',
+            content: doc.data()['content'] as String,
+            createdAt: (doc.data()['createdAt'] as Timestamp?)?.toDate(),
+            pending: doc.data()['moderationStatus'] == 'pending_review',
           ),
-        );
-      }).toList();
+      ];
+    });
+  }
+
+  String newCommentId(String issueId) => _comments(issueId).doc().id;
+
+  Future<void> addComment(
+    String issueId,
+    String commentId,
+    String content,
+  ) async {
+    await _functions.httpsCallable('addIssueComment').call({
+      'issueId': issueId,
+      'commentId': commentId,
+      'content': content,
+    });
+  }
+
+  Future<void> deleteComment(String issueId, String commentId) async {
+    await _functions.httpsCallable('deleteIssueComment').call({
+      'issueId': issueId,
+      'commentId': commentId,
     });
   }
 

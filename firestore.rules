@@ -206,10 +206,20 @@ service cloud.firestore {
 
       match /comments/{commentId} {
         allow read: if admin() || (
-          canReadIssue(get(/databases/$(database)/documents/issues/$(issueId)).data)
-          && (resource.data.userId == request.auth.uid
-            || resource.data.moderationStatus in ['visible', 'approved'])
+          activeUser()
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'citizen'
+          && communityCommentsOpen()
+          && (resource.data.moderationStatus in ['visible', 'approved']
+            || (resource.data.moderationStatus == 'pending_review'
+              && resource.data.userId == request.auth.uid))
         );
+
+        function communityCommentsOpen() {
+          let issue = get(/databases/$(database)/documents/issues/$(issueId)).data;
+          return issue.moderationStatus in ['visible', 'approved']
+            && issue.status in ['verified', 'in_progress', 'resolved']
+            && issue.get('testOnly', false) == false;
+        }
       }
     }
 

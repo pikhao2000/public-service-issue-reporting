@@ -59,6 +59,11 @@ app.*.map.json
 /functions-account/node_modules/
 /functions-account/.secret
 /functions-account/.secret.*
+/functions-comments/node_modules/
+/functions-comments/.env
+/functions-comments/.env.*
+/functions-comments/.secret
+/functions-comments/.secret.*
 /functions/.env.local
 /.firebase/
 *-debug.log

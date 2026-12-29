@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 
 import '../models/issue.dart';
+import '../services/firebase_backend.dart';
 import 'issue_details_page.dart';
 
 class MyIssuesPage extends StatelessWidget {
-  const MyIssuesPage({super.key, required this.issues});
+  const MyIssuesPage({super.key, required this.issues, this.backend});
 
   final List<Issue> issues;
+  final FirebaseBackend? backend;
 
   @override
   Widget build(BuildContext context) {
@@ -50,8 +52,10 @@ class MyIssuesPage extends StatelessWidget {
                           trailing: const Icon(Icons.chevron_right),
                           onTap: () => Navigator.of(context).push(
                             MaterialPageRoute<void>(
-                              builder: (context) =>
-                                  IssueDetailsPage(issue: issue),
+                              builder: (context) => IssueDetailsPage(
+                                issue: issue,
+                                backend: backend,
+                              ),
                             ),
                           ),
                         ),

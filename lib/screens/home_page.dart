@@ -7,6 +7,7 @@ import '../services/firebase_backend.dart';
 
 import '../models/issue.dart';
 import 'issue_details_page.dart';
+import 'issue_activity.dart';
 import 'my_issues_page.dart';
 import 'profile_page.dart';
 import 'report_issue_page.dart';
@@ -205,7 +206,10 @@ class _HomePageState extends State<HomePage> {
             : StreamBuilder<List<Issue>>(
                 stream: widget.backend!.citizenIssues(mine: true),
                 builder: (context, snapshot) => snapshot.hasData
-                    ? MyIssuesPage(issues: snapshot.data!)
+                    ? MyIssuesPage(
+                        issues: snapshot.data!,
+                        backend: widget.backend,
+                      )
                     : Scaffold(
                         appBar: AppBar(title: const Text('My Issues')),
                         body: Center(
@@ -224,7 +228,8 @@ class _HomePageState extends State<HomePage> {
   void _openDetails(Issue issue) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (context) => IssueDetailsPage(issue: issue),
+        builder: (context) =>
+            IssueDetailsPage(issue: issue, backend: widget.backend),
       ),
     );
   }
@@ -508,12 +513,34 @@ class _HomePageState extends State<HomePage> {
                                     '${issue.votes + (_upvoted.contains(issue) ? 1 : 0)}',
                                   ),
                                 ),
-                              Icon(
-                                Icons.chat_bubble_outline,
-                                size: 16,
-                                color: colors.onSurfaceVariant,
-                              ),
-                              Text('${issue.comments}'),
+                              if (widget.backend != null && issue.id != null)
+                                TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    padding: EdgeInsets.zero,
+                                  ),
+                                  onPressed: () => openIssueComments(
+                                    context,
+                                    widget.backend!,
+                                    issue.id!,
+                                  ),
+                                  icon: const Icon(
+                                    Icons.chat_bubble_outline,
+                                    size: 16,
+                                  ),
+                                  label: Text(
+                                    '${issue.comments}',
+                                    semanticsLabel:
+                                        '${issue.comments} comments',
+                                  ),
+                                )
+                              else ...[
+                                Icon(
+                                  Icons.chat_bubble_outline,
+                                  size: 16,
+                                  color: colors.onSurfaceVariant,
+                                ),
+                                Text('${issue.comments}'),
+                              ],
                               TextButton(
                                 onPressed: () => _openDetails(issue),
                                 child: const Text('View Details'),

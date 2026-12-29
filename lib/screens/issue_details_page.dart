@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:video_player/video_player.dart';
 
 import '../models/issue.dart';
+import '../services/firebase_backend.dart';
 import 'issue_activity.dart';
 
 class _AttachmentDialog extends StatefulWidget {
@@ -343,9 +344,10 @@ class IssueAttachments extends StatelessWidget {
 }
 
 class IssueDetailsPage extends StatelessWidget {
-  const IssueDetailsPage({super.key, required this.issue});
+  const IssueDetailsPage({super.key, required this.issue, this.backend});
 
   final Issue issue;
+  final FirebaseBackend? backend;
 
   @override
   Widget build(BuildContext context) {
@@ -452,12 +454,8 @@ class IssueDetailsPage extends StatelessWidget {
                   ListTile(title: Text(file.name)),
               ] else
                 IssueAttachments(issueId: issue.id!),
-              if (issue.id != null)
-                ExpansionTile(
-                  tilePadding: EdgeInsets.zero,
-                  title: const Text('Comments'),
-                  children: [IssueActivity(issueId: issue.id!)],
-                ),
+              if (issue.id != null && backend != null)
+                IssueCommentsLink(backend: backend!, issueId: issue.id!),
             ],
           ),
         ),

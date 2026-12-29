@@ -5,7 +5,8 @@
     { "source": "functions-submission", "codebase": "submission-media", "ignore": ["node_modules", ".git", ".env", ".env.*", ".secret", ".secret.*"] },
     { "source": "functions-authority", "codebase": "authority-management", "ignore": ["node_modules", ".git", ".env", ".env.*", ".secret", ".secret.*"] },
     { "source": "functions-email", "codebase": "complaint-email", "ignore": ["node_modules", ".git", ".env", ".env.*", ".secret", ".secret.*"] },
-    { "source": "functions-account", "codebase": "account-management", "ignore": ["node_modules", ".git", ".env", ".env.*", ".secret", ".secret.*"] }
+    { "source": "functions-account", "codebase": "account-management", "ignore": ["node_modules", ".git", ".env", ".env.*", ".secret", ".secret.*"] },
+    { "source": "functions-comments", "codebase": "citizen-comments", "ignore": ["node_modules", ".git", ".env", ".env.*", ".secret", ".secret.*"] }
   ],
   "emulators": {
     "auth": {"port": 9099},
