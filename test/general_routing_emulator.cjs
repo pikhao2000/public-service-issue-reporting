@@ -372,7 +372,16 @@ async function main() {
     routing: {stateCode, districtCode: null, jurisdictionCode, serviceCode, providerCode, role: "primary"},
   });
   const assistedSubmit = (report, expected = 200, user = citizen) => call("submitIssue", user, report, expected);
-  const sepang = issueFor(cases[0]);
+  const sepang = {...issueFor(cases[0]), title: "Broken light", description: "Streetlight rosak, tolong saya."};
+  const reportPath = db.doc(`issues/${sepang.requestId}`);
+  const missingTitle = await fetch(`http://127.0.0.1:15001/${project}/us-central1/submitIssue`, {
+    method: "POST", headers: { "content-type": "application/json", ...citizen.headers },
+    body: JSON.stringify({ data: {...sepang, title: ""} }),
+  });
+  assert.equal(missingTitle.status, 400);
+  assert.equal((await missingTitle.json()).error.message, "Enter a valid title.");
+  assert.equal((await reportPath.get()).exists, false);
+  assert.equal((await reportPath.collection("emailLogs").get()).size, 0);
   for (const routingBuild of [undefined, "", "other-build", 7]) {
     await assistedSubmit({...sepang, routingBuild}, 400, second);
   }
@@ -413,6 +422,7 @@ async function main() {
     assert.equal(savedIssue.get("confirmedResponsibility"), true);
     assert.equal(savedIssue.get("status"), "pending");
     assert.equal(savedIssue.get("moderationStatus"), "pending_review");
+    assert.equal(savedIssue.get("title"), input.title);
     assert.deepEqual(savedIssue.get("routing"), input.routing);
     assert.equal((await fetch(`${root}/issues/${result.issueId}`, {headers: admin.headers})).status, 200);
     assert.equal((await fetch(`${root}/issues/${result.issueId}`, {headers: second.headers})).status, 403);

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -328,6 +329,7 @@ void main() {
     bool stubAi = false,
     bool pilotOnly = false,
     bool assistedRouting = false,
+    bool legacy = false,
     Map<String, RoutingBoundary>? routingBoundaries,
     Future<void> Function(Issue)? onSubmit,
   }) async {
@@ -342,12 +344,11 @@ void main() {
           routingBoundaries: routingBoundaries,
           loadOptions: () async => [
             {'infrastructure': 'Infrastructure', 'sanitation': 'Sanitation'},
-            <String, String>{},
+            legacy ? {'sepang': sepang.name} : <String, String>{},
           ],
-          loadRoutingAuthorities: () async => [
-            sepang,
-            if (!pilotOnly) putrajaya,
-          ],
+          loadRoutingAuthorities: legacy
+              ? null
+              : () async => [sepang, if (!pilotOnly) putrajaya],
           pickLocation: pickLocation,
           lookupAddress: lookupAddress,
           onSubmit:
@@ -587,6 +588,177 @@ void main() {
     expect(submitted?.routing?['serviceCode'], 'municipal_streetlight');
     expect(submitted?.pin, (latitude: 2.92, longitude: 101.65));
     expect(submitted?.area, 'Cyberjaya, Selangor');
+  });
+
+  testWidgets(
+    'small assisted form sends and retains the entire draft on retry',
+    (tester) async {
+      final attempts = <Issue>[];
+      await openReport(
+        tester,
+        assistedRouting: true,
+        pickLocation: (_) async => const LatLng(2.93382, 101.63903),
+        lookupAddress: (_, _) async => [
+          const Placemark(
+            street: 'Synthetic Street',
+            locality: 'Cyberjaya',
+            administrativeArea: 'Selangor',
+          ),
+        ],
+        onSubmit: (issue) async {
+          attempts.add(issue);
+          if (issue.title.isEmpty) {
+            throw FirebaseFunctionsException(
+              code: 'invalid-argument',
+              message: 'Enter a valid title.',
+            );
+          }
+          throw FirebaseFunctionsException(
+            code: 'unavailable',
+            message: 'Synthetic network failure.',
+          );
+        },
+      );
+      await tester.enterText(find.byType(TextFormField).first, 'Broken light');
+      await choose(tester, 'Category', 'Infrastructure');
+      await tester.tap(find.text('Pin on map'));
+      await tester.pumpAndSettle();
+      await choose(tester, 'Service type', 'Municipal streetlight');
+      await choose(tester, 'Confirm local authority area', sepang.name);
+      await choose(tester, selector, sepang.name);
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.enterText(
+        find.byType(TextFormField).last,
+        'Streetlight rosak, tolong saya.',
+      );
+      FocusManager.instance.primaryFocus?.unfocus();
+      tester.view.physicalSize = const Size(390, 700);
+      await tester.pumpAndSettle();
+      final scrollable = find.byType(Scrollable).first;
+
+      Future<void> submit() async {
+        await tester.scrollUntilVisible(
+          find.text('Submit'),
+          350,
+          scrollable: scrollable,
+        );
+        await tester.tap(find.text('Submit'));
+        await tester.pumpAndSettle();
+      }
+
+      await submit();
+      await tester.scrollUntilVisible(
+        find.text('Issue Title'),
+        -350,
+        scrollable: scrollable,
+      );
+      expect(
+        (attempts.single.title, find.text('Infrastructure').evaluate().length),
+        ('Broken light', 1),
+      );
+      expect(find.text('Broken light'), findsOneWidget);
+      expect(
+        find.text('Synthetic Street, Cyberjaya, Selangor'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Change pin (2.93382, 101.63903)'), findsOne);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      await submit();
+      expect(attempts, hasLength(2));
+      for (final attempt in attempts) {
+        expect(attempt.title, 'Broken light');
+        expect(attempt.category, 'infrastructure');
+        expect(attempt.description, 'Streetlight rosak, tolong saya.');
+        expect(attempt.area, 'Synthetic Street, Cyberjaya, Selangor');
+        expect(attempt.pin, (latitude: 2.93382, longitude: 101.63903));
+        expect(attempt.council, 'sepang');
+        expect(attempt.routing?['serviceCode'], 'municipal_streetlight');
+        expect(attempt.routing?['jurisdictionCode'], 'mps-sepang');
+        expect(attempt.attachments, isEmpty);
+      }
+      expect(
+        tester.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets('legacy title validation and retries retain the attached photo', (
+    tester,
+  ) async {
+    final attempts = <Issue>[];
+    await openReport(
+      tester,
+      legacy: true,
+      stubAi: true,
+      onSubmit: (issue) async {
+        attempts.add(issue);
+        throw FirebaseFunctionsException(
+          code: 'unavailable',
+          message: 'Synthetic network failure.',
+        );
+      },
+    );
+    await tester.tap(find.text('Draft with Gemini'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('Analyze photo'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('Use Draft'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('Use draft and attach'));
+    await tester.pumpAndSettle();
+    await choose(tester, 'Municipal Council', sepang.name);
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.last, 'Synthetic location');
+    await tester.enterText(fields.first, 'x' * 121);
+    FocusManager.instance.primaryFocus?.unfocus();
+    tester.view.physicalSize = const Size(390, 700);
+    await tester.pumpAndSettle();
+
+    Future<void> submit() async {
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Submit'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Submit'));
+      await tester.pumpAndSettle();
+    }
+
+    await submit();
+    expect(attempts, isEmpty);
+    expect(
+      find.text('Use 120 characters or fewer for the title.'),
+      findsOneWidget,
+    );
+    await tester.enterText(fields.first, ' ');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await submit();
+    expect(attempts, isEmpty);
+    expect(find.text('Enter an issue title.'), findsOneWidget);
+    await tester.enterText(fields.first, '  Broken light  ');
+    FocusManager.instance.primaryFocus?.unfocus();
+    await submit();
+    expect(attempts, hasLength(1));
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await submit();
+    expect(attempts, hasLength(2));
+    for (final issue in attempts) {
+      expect(issue.title, 'Broken light');
+      expect(issue.routing, isNull);
+      expect(issue.council, 'sepang');
+      expect(issue.category, 'sanitation');
+      expect(issue.area, 'Synthetic location');
+      expect(issue.description, 'Synthetic draft description');
+      expect(issue.attachments.single.name, 'report-photo.png');
+    }
+    expect(
+      attempts[1].attachments.single,
+      same(attempts[0].attachments.single),
+    );
   });
 
   test(

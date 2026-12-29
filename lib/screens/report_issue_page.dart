@@ -585,7 +585,14 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
       return;
     }
     final form = _formKey.currentState!;
-    if (!form.validate()) return;
+    final invalidFields = form.validateGranularly();
+    if (invalidFields.isNotEmpty) {
+      await Scrollable.ensureVisible(
+        invalidFields.first.context,
+        alignment: .1,
+      );
+      return;
+    }
     Map<String, String?>? routing;
     if (_routingEnabled) {
       final match = _authorityMatch;
@@ -709,6 +716,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
     String error,
     ValueChanged<String> save, {
     int lines = 1,
+    int? maxLength,
     TextEditingController? controller,
     ValueChanged<String>? onChanged,
   }) {
@@ -726,7 +734,14 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
       textInputAction: lines == 1
           ? TextInputAction.next
           : TextInputAction.newline,
-      validator: (value) => (value ?? '').trim().isEmpty ? error : null,
+      validator: (value) {
+        final text = (value ?? '').trim();
+        if (text.isEmpty) return error;
+        if (maxLength != null && text.length > maxLength) {
+          return 'Use $maxLength characters or fewer for the title.';
+        }
+        return null;
+      },
       onSaved: (value) => save(value!.trim()),
     );
   }
@@ -1085,141 +1100,149 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
           constraints: const BoxConstraints(maxWidth: 600),
           child: Form(
             key: _formKey,
-            child: ListView(
+            // Keep offscreen fields registered for validation and saving.
+            child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              children: [
-                if (_loadingOptions) const LinearProgressIndicator(),
-                if (!_loadingOptions && _directoryMessage != null)
-                  ListTile(
-                    title: Text(_directoryMessage!),
-                    trailing: TextButton(
-                      onPressed: _loadOptions,
-                      child: const Text('Retry'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_loadingOptions) const LinearProgressIndicator(),
+                  if (!_loadingOptions && _directoryMessage != null)
+                    ListTile(
+                      title: Text(_directoryMessage!),
+                      trailing: TextButton(
+                        onPressed: _loadOptions,
+                        child: const Text('Retry'),
+                      ),
                     ),
+                  _textField(
+                    'Issue Title',
+                    'E.g. Broken streetlight',
+                    'Enter an issue title.',
+                    (value) => _title = value,
+                    controller: _titleInput,
+                    maxLength: 120,
                   ),
-                _textField(
-                  'Issue Title',
-                  'E.g. Broken streetlight',
-                  'Enter an issue title.',
-                  (value) => _title = value,
-                  controller: _titleInput,
-                ),
-                const SizedBox(height: 16),
-                _select(
-                  'Category',
-                  _categories ??
-                      (widget.loadOptions != null
-                          ? <String, String>{}
-                          : {
-                              for (final name in const [
-                                'Infrastructure',
-                                'Road Maintenance',
-                                'Public Safety',
-                                'Sanitation',
-                                'Utilities',
-                                'Other',
-                              ])
-                                name: name,
-                            }),
-                  'Select a category.',
-                  (value) => _category = value,
-                  fieldKey: _categoryField,
-                  onChanged: _routingEnabled
-                      ? (value) => setState(() => _changeCategory(value ?? ''))
-                      : null,
-                ),
-                const SizedBox(height: 16),
-                if (_routingEnabled) ...[
-                  ..._locationFields(),
-                  ..._routingFields(),
-                ] else
+                  const SizedBox(height: 16),
                   _select(
-                    'Municipal Council',
-                    _councils ??
+                    'Category',
+                    _categories ??
                         (widget.loadOptions != null
                             ? <String, String>{}
-                            : const {
-                                'Majlis Perbandaran Sepang':
-                                    'Majlis Perbandaran Sepang',
-                                'Other council': 'Other council',
+                            : {
+                                for (final name in const [
+                                  'Infrastructure',
+                                  'Road Maintenance',
+                                  'Public Safety',
+                                  'Sanitation',
+                                  'Utilities',
+                                  'Other',
+                                ])
+                                  name: name,
                               }),
-                    'Select a council.',
-                    (value) => _council = value,
+                    'Select a category.',
+                    (value) => _category = value,
+                    fieldKey: _categoryField,
+                    onChanged: _routingEnabled
+                        ? (value) =>
+                              setState(() => _changeCategory(value ?? ''))
+                        : null,
                   ),
-                const SizedBox(height: 16),
-                _textField(
-                  'Description',
-                  'Describe the issue and how it affects the area.',
-                  'Enter a description.',
-                  (value) => _description = value,
-                  lines: 4,
-                  controller: _notes,
-                ),
-                const SizedBox(height: 16),
-                Text(
-                  'Attach Media',
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                const SizedBox(height: 4),
-                const Text('Add photos or a video to show what happened.'),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    _mediaTile(
-                      Icons.upload_file,
-                      'Upload image',
-                      () => _pick(ImageSource.gallery),
+                  const SizedBox(height: 16),
+                  if (_routingEnabled) ...[
+                    ..._locationFields(),
+                    ..._routingFields(),
+                  ] else
+                    _select(
+                      'Municipal Council',
+                      _councils ??
+                          (widget.loadOptions != null
+                              ? <String, String>{}
+                              : const {
+                                  'Majlis Perbandaran Sepang':
+                                      'Majlis Perbandaran Sepang',
+                                  'Other council': 'Other council',
+                                }),
+                      'Select a council.',
+                      (value) => _council = value,
                     ),
-                    const SizedBox(width: 8),
-                    _mediaTile(
-                      Icons.photo_camera_outlined,
-                      'Capture photo',
-                      () => _pick(ImageSource.camera),
-                    ),
-                    const SizedBox(width: 8),
-                    _mediaTile(
-                      Icons.videocam_outlined,
-                      'Capture video',
-                      () => _pick(ImageSource.camera, video: true),
-                    ),
-                  ],
-                ),
-                for (final file in _media)
-                  ListTile(
-                    title: Text(file.name),
-                    trailing: IconButton(
-                      icon: const Icon(Icons.close),
-                      onPressed: _saving
-                          ? null
-                          : () => setState(() => _media.remove(file)),
-                    ),
+                  const SizedBox(height: 16),
+                  _textField(
+                    'Description',
+                    'Describe the issue and how it affects the area.',
+                    'Enter a description.',
+                    (value) => _description = value,
+                    lines: 4,
+                    controller: _notes,
                   ),
-                const SizedBox(height: 16),
-                if (!_routingEnabled) ..._locationFields(includePin: false),
-                if (widget.onSubmit != null)
-                  TextButton.icon(
-                    onPressed: _drafting || _saving ? null : _generateDraft,
-                    icon: const Icon(Icons.auto_awesome),
-                    label: Text(_drafting ? 'Drafting…' : 'Draft with Gemini'),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Attach Media',
+                    style: Theme.of(context).textTheme.titleMedium,
                   ),
-                if (_drafting)
-                  const LinearProgressIndicator(
-                    semanticsLabel: 'Preparing AI photo draft',
+                  const SizedBox(height: 4),
+                  const Text('Add photos or a video to show what happened.'),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      _mediaTile(
+                        Icons.upload_file,
+                        'Upload image',
+                        () => _pick(ImageSource.gallery),
+                      ),
+                      const SizedBox(width: 8),
+                      _mediaTile(
+                        Icons.photo_camera_outlined,
+                        'Capture photo',
+                        () => _pick(ImageSource.camera),
+                      ),
+                      const SizedBox(width: 8),
+                      _mediaTile(
+                        Icons.videocam_outlined,
+                        'Capture video',
+                        () => _pick(ImageSource.camera, video: true),
+                      ),
+                    ],
                   ),
-                if (!_routingEnabled) _pinButton(),
-                const SizedBox(height: 20),
-                FilledButton(
-                  onPressed:
-                      _saving ||
-                          _drafting ||
-                          _loadingOptions ||
-                          _directoryMessage != null
-                      ? null
-                      : _submit,
-                  child: Text(_saving ? 'Submitting…' : 'Submit'),
-                ),
-              ],
+                  for (final file in _media)
+                    ListTile(
+                      title: Text(file.name),
+                      trailing: IconButton(
+                        icon: const Icon(Icons.close),
+                        onPressed: _saving
+                            ? null
+                            : () => setState(() => _media.remove(file)),
+                      ),
+                    ),
+                  const SizedBox(height: 16),
+                  if (!_routingEnabled) ..._locationFields(includePin: false),
+                  if (widget.onSubmit != null)
+                    TextButton.icon(
+                      onPressed: _drafting || _saving ? null : _generateDraft,
+                      icon: const Icon(Icons.auto_awesome),
+                      label: Text(
+                        _drafting ? 'Drafting…' : 'Draft with Gemini',
+                      ),
+                    ),
+                  if (_drafting)
+                    const LinearProgressIndicator(
+                      semanticsLabel: 'Preparing AI photo draft',
+                    ),
+                  if (!_routingEnabled) _pinButton(),
+                  const SizedBox(height: 20),
+                  FilledButton(
+                    onPressed:
+                        _saving ||
+                            _drafting ||
+                            _loadingOptions ||
+                            _directoryMessage != null
+                        ? null
+                        : _submit,
+                    child: Text(_saving ? 'Submitting…' : 'Submit'),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

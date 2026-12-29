@@ -243,6 +243,26 @@ async function main() {
   assert.equal(media.get("storagePath"),object);
   assert.equal(media.get("mediaType"),"image");
   assert.equal(media.get("fileSize"),bytes.length);
+  const videoObject = `issueMedia/${requestId}/1`;
+  // Storage/metadata fixture only; no video decoding is part of this test.
+  const videoBytes = Buffer.from("00000018667479706d703432000000006d70343269736f6d", "hex");
+  const uploadVideo = () => fetch(`${storage}?name=${encodeURIComponent(videoObject)}`, {
+    method: "POST",
+    headers: {...tokenHeaders(citizen), "content-type":"video/mp4", "x-goog-upload-protocol":"raw"},
+    body: videoBytes,
+  });
+  const videoResponse = await uploadVideo();
+  assert.equal(videoResponse.status, 200, await videoResponse.text());
+  const videoRef = ref.collection("attachments").doc("1");
+  let video;
+  for (let attempt=0; attempt<25; attempt++) {
+    video = await videoRef.get();
+    if (video.exists) break;
+    await new Promise((resolve) => setTimeout(resolve,400));
+  }
+  assert.equal(video.get("storagePath"), videoObject);
+  assert.equal(video.get("mediaType"), "video");
+  assert.equal(video.get("fileSize"), videoBytes.length);
   const access = (user) => fetch(`${storage}/${encodeURIComponent(object)}?alt=media`, {headers:tokenHeaders(user)});
   assert.equal((await access(citizen)).status,200);
   assert.equal((await access(admin)).status,200);
@@ -260,11 +280,14 @@ async function main() {
     body:bytes,
   });
   assert.equal(duplicateUpload.status,403,await duplicateUpload.text());
+  const duplicateVideoUpload = await uploadVideo();
+  assert.equal(duplicateVideoUpload.status,403,await duplicateVideoUpload.text());
   assert((await ref.get()).updateTime.isEqual(original.updateTime));
   assert((await queueRef.get()).updateTime.isEqual(queued.updateTime));
   assert((await ref.collection("attachments").doc("0").get()).updateTime.isEqual(media.updateTime));
+  assert((await videoRef.get()).updateTime.isEqual(video.updateTime));
   assert.equal((await ref.collection("emailLogs").get()).size,1);
-  assert.equal((await ref.collection("attachments").get()).size,1);
+  assert.equal((await ref.collection("attachments").get()).size,2);
   await pilot.update({enabled:true});
   const authHeader = {authorization:`Bearer ${stranger.token}`};
   assert.equal((await fetch(`${firestore}/issues/${requestId}`,{headers:authHeader})).status,403);
